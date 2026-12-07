@@ -1,17 +1,17 @@
-const HOME = "backup.shootcal.com";
-// The app's earlier name. Its old address keeps working and sends people to the new site.
-const OLD = new Set(["drivesyncapp.com", "www.drivesyncapp.com"]);
+// ShootCal Backup moved to https://shootcal.com/backup/ (Ryan, 2026-12-07).
+// Keep backup.shootcal.com and drivesyncapp.com forwarding cleanly with path preservation.
+const TARGET_ORIGIN = "https://shootcal.com";
 
 export default {
-  fetch(request, env) {
+  fetch(request) {
     const url = new URL(request.url);
-    if (OLD.has(url.hostname) || url.protocol === "http:") {
-      url.protocol = "https:";
-      url.hostname = HOME;
-      url.port = "";
-      return Response.redirect(url, 308);
+    const path = url.pathname.replace(/\/+$/, "").toLowerCase();
+    let dest = "/backup/";
+    if (path === "/setup" || path.startsWith("/setup/")) {
+      dest = "/backup/setup/";
+    } else if (path === "/privacy" || path.startsWith("/privacy/")) {
+      dest = "/backup/privacy/";
     }
-
-    return env.ASSETS.fetch(request);
+    return Response.redirect(`${TARGET_ORIGIN}${dest}${url.search}`, 301);
   }
 };
