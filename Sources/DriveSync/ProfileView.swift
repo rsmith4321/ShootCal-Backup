@@ -62,6 +62,7 @@ struct ProfileView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        let hasStatusCard = model.liveReport(for: profile.id) != nil || model.lastFinishedReport(for: profile.id) != nil
                         if let live = model.liveReport(for: profile.id) {
                             LiveProgressCard(report: live)
                                 .padding([.horizontal, .top], 16)
@@ -69,6 +70,9 @@ struct ProfileView: View {
                             LastTransferSummaryCard(report: previous)
                                 .padding([.horizontal, .top], 16)
                         }
+                        ScheduledBackupCard(profile: profile)
+                            .padding(.horizontal, 16)
+                            .padding(.top, hasStatusCard ? 0 : 16)
                         FolderActivityDashboard(profile: profile, pairMenu: { AnyView(pairMenu($0)) },
                                                 addFolder: model.connections.isEmpty ? nil : { editingPair = newPair() })
                             .padding(.horizontal, 16)
@@ -172,7 +176,7 @@ struct ProfileView: View {
                 Label("Options", systemImage: "slider.horizontal.3")
                     .labelStyle(.titleAndIcon)
             }
-            .help("Update or Mirror, schedule, uploads at a time, and other options for this backup. \(scheduleSummary).")
+            .help("Update or Mirror, uploads at a time, and other options for this backup.")
 
             Button {
                 model.openComparison(profile, pairID: selectedPair, compareAll: true)

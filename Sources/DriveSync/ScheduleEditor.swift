@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 import DriveSyncCore
 import SwiftUI
 
@@ -8,10 +7,7 @@ struct ScheduleEditor: View {
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
 
-    @State private var schedule = Schedule()
-    @State private var time = Date()
-    @State private var untilDone = false
-    @State private var hours = 6.0
+    @State private var preventSleep = true
     @State private var notify = true
     @State private var transfers = 8
     @State private var chunk = 64
@@ -30,48 +26,6 @@ struct ScheduleEditor: View {
             Form {
                 if !profile.pairs.isEmpty {
                     modeSection
-                }
-
-                Section {
-                    Toggle("Back up every night", isOn: $schedule.enabled)
-                        .disabled(profile.pairs.isEmpty && !schedule.enabled)
-                    if profile.pairs.isEmpty {
-                        Text("Add a folder to this backup before turning on nightly backups.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    DatePicker("Start at", selection: $time, displayedComponents: .hourAndMinute)
-                        .disabled(!schedule.enabled)
-                    if schedule.enabled, Scheduler.agentState == .needsApproval {
-                        Label {
-                            HStack {
-                                Text("Allow ShootCal Backup in Login Items so nightly backups can run.")
-                                Spacer()
-                                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
-                            }
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle").iconTint(.warning)
-                        }
-                    }
-                } footer: {
-                    Text("Runs with the app closed, through ShootCal Backup's background item in System Settings → General → Login Items. If the Mac is asleep at that time, the backup starts when it wakes.")
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("How long") {
-                    Picker("Length", selection: $untilDone) {
-                        Text("Stop starting new files after a time limit").tag(false)
-                        Text("Run until everything is uploaded").tag(true)
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    if !untilDone {
-                        Stepper(value: $hours, in: 1...20, step: 1) {
-                            Text("Time limit: \(Int(hours)) hours")
-                        }
-                    }
-                    Text("Files already uploading can finish first. If Google Drive limits a backup, Activity shows the reason and the next retry time.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -99,9 +53,7 @@ struct ScheduleEditor: View {
                 }
 
                 Section("While it runs") {
-                    Toggle("Keep the Mac awake", isOn: $schedule.preventSleep)
-                    Toggle("Pause scheduled backups on battery power", isOn: $schedule.pauseOnBattery)
-                    Toggle("Pause scheduled backups when the Mac is hot or in Low Power Mode", isOn: $schedule.pauseWhenBusy)
+                    Toggle("Keep the Mac awake", isOn: $preventSleep)
                     Toggle("Notify me when a backup finishes", isOn: $notify)
                 }
 
@@ -143,7 +95,7 @@ struct ScheduleEditor: View {
             }
             .padding(16)
         }
-        .frame(width: 600, height: 640)
+        .frame(width: 600, height: 500)
         .sheetAlert(model)
         .confirmPairSettingsSave($pendingPairSave)
         .confirmationDialog("Use Mirror for every folder in “\(profile.name)”?", isPresented: $confirmMirror) {
@@ -152,10 +104,7 @@ struct ScheduleEditor: View {
             Text(SyncMode.mirror.explanation)
         }
         .onAppear {
-            schedule = profile.schedule
-            time = Calendar.current.date(bySettingHour: schedule.hour, minute: schedule.minute, second: 0, of: Date()) ?? Date()
-            untilDone = schedule.windowHours == nil
-            hours = schedule.windowHours ?? 6
+            preventSleep = profile.schedule.preventSleep
             notify = profile.notify
             transfers = profile.transfers
             chunk = profile.chunkSizeMB
@@ -212,11 +161,7 @@ struct ScheduleEditor: View {
 
     private func commit() {
         var copy = profile
-        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
-        schedule.hour = parts.hour ?? 3
-        schedule.minute = parts.minute ?? 0
-        schedule.windowHours = untilDone ? nil : hours
-        copy.schedule = schedule
+        copy.schedule.preventSleep = preventSleep
         copy.notify = notify
         copy.transfers = transfers
         copy.chunkSizeMB = chunk

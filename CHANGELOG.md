@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+
+- Moved nightly scheduling controls out of Options into a Scheduled Backup box directly above Folders on each backup's page, so you can toggle nightly runs, pick the start time, set a time limit or run until done, and configure battery/thermal pauses without opening a sheet.
+
 ## 0.4.4
 
 - Options has a Mode switch (Update or Mirror) for the whole backup, and the backup's subtitle shows which mode it uses. Each folder's menu can still set its own.
