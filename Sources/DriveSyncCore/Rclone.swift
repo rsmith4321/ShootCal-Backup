@@ -74,49 +74,9 @@ enum Rclone {
                        engine engineOverride: URL? = nil) throws -> Streamed {
         let process = Process()
         let engine = try engineOverride ?? Paths.rclone()
-        let gate = Spawn.protectsEngine ? Pipe() : nil
-        let launcher: [String]
-        if let gate {
-            // EOF from a lost worker must stop the launcher before rclone can touch Drive.
-            guard fcntl(gate.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0 else {
-                throw fail("ShootCal Backup couldn't secure the upload process.")
-            }
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            launcher = ["-c", "IFS= read -r start && [ \"$start\" = start ] || exit 1; exec \"$@\" </dev/null",
-                        "drivesync-engine", engine.path]
-            process.standardInput = gate
-        } else {
-            process.executableURL = engine
-            launcher = []
-            process.standardInput = FileHandle.nullDevice
-        }
         process.environment = baseEnvironment(environment)
-        let err = Pipe()
-        process.standardError = err
-        process.standardOutput = FileHandle.nullDevice
 
-        let lines = LineQueue()
-        let reader = Thread {
-            let fd = err.fileHandleForReading.fileDescriptor
-            var buffer = [UInt8](repeating: 0, count: 65_536)
-            var pending = Data()
-            while true {
-                let n = read(fd, &buffer, buffer.count)
-                if n <= 0 { break }
-                pending.append(buffer, count: n)
-                var start = pending.startIndex
-                while let newline = pending[start...].firstIndex(of: 0x0A) {
-                    let line = pending[start..<newline]
-                    if Self.wanted(line) { lines.push(Data(line)) }
-                    start = pending.index(after: newline)
-                }
-                pending.removeSubrange(pending.startIndex..<start)
-            }
-            if !pending.isEmpty, Self.wanted(pending) { lines.push(pending) }
-            lines.finish()
-        }
-
-        // Wait (without starting rclone) while paused before the first file.
+        // Wait (without starting rclone or allocating pipes/threads) while paused before the first file.
         var paused: String?
         while true {
             if let deadline, Date() >= deadline {
@@ -147,9 +107,60 @@ enum Rclone {
                 }
             }
         }
+
+        let gate = Spawn.protectsEngine ? Pipe() : nil
+        let launcher: [String]
+        if let gate {
+            // EOF from a lost worker must stop the launcher before rclone can touch Drive.
+            guard fcntl(gate.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+                try? gate.fileHandleForReading.close()
+                try? gate.fileHandleForWriting.close()
+                throw fail("ShootCal Backup couldn't secure the upload process.")
+            }
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            launcher = ["-c", "IFS= read -r start && [ \"$start\" = start ] || exit 1; exec \"$@\" </dev/null",
+                        "drivesync-engine", engine.path]
+            process.standardInput = gate
+        } else {
+            process.executableURL = engine
+            launcher = []
+            process.standardInput = FileHandle.nullDevice
+        }
+        let err = Pipe()
+        process.standardError = err
+        process.standardOutput = FileHandle.nullDevice
         process.arguments = launcher + invocation
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? err.fileHandleForReading.close()
+            try? err.fileHandleForWriting.close()
+            try? gate?.fileHandleForReading.close()
+            try? gate?.fileHandleForWriting.close()
+            throw error
+        }
         defer { Spawn.untrackEngine(process.processIdentifier) }
+
+        let lines = LineQueue()
+        let reader = Thread {
+            let fd = err.fileHandleForReading.fileDescriptor
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            var pending = Data()
+            while true {
+                let n = read(fd, &buffer, buffer.count)
+                if n <= 0 { break }
+                pending.append(buffer, count: n)
+                var start = pending.startIndex
+                while let newline = pending[start...].firstIndex(of: 0x0A) {
+                    let line = pending[start..<newline]
+                    if Self.wanted(line) { lines.push(Data(line)) }
+                    start = pending.index(after: newline)
+                }
+                pending.removeSubrange(pending.startIndex..<start)
+            }
+            if !pending.isEmpty, Self.wanted(pending) { lines.push(pending) }
+            lines.finish()
+        }
         reader.start()
         do {
             if let gate {

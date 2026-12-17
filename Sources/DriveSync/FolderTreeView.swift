@@ -309,8 +309,8 @@ struct FolderTreeView: View {
         for file in report.currentUploads {
             var path = ""
             folders.insert("")
-            for part in file.name.split(separator: "/").dropLast() {
-                path = path.isEmpty ? String(part) : path + "/" + part
+            for part in PathScalars.split(file.name).dropLast() {
+                path = path.isEmpty ? part : path + "/" + part
                 folders.insert(path)
             }
         }
@@ -398,7 +398,7 @@ struct FolderTreeView: View {
         var excludes = Set(pair.excludedSubfolders)
         guard !pair.includeSubfolders.isEmpty else { return excludes }
         let picked = Set(pair.includeSubfolders)
-        for path in (inventory?.rows[pair.id] ?? [:]).keys where !path.isEmpty && !path.contains("/") && !picked.contains(path) {
+        for path in (inventory?.rows[pair.id] ?? [:]).keys where !path.isEmpty && !PathScalars.containsSlash(path) && !picked.contains(path) {
             excludes.insert(path)
         }
         return excludes
@@ -410,7 +410,7 @@ struct FolderTreeView: View {
             return pair.includeSubfolders.isEmpty && pair.excludedSubfolders.isEmpty ? .on : .mixed
         }
         guard FolderSelection.isIncluded(node.path, in: pair) else { return .off }
-        return pair.excludedSubfolders.contains { $0.hasPrefix(node.path + "/") } ? .mixed : .on
+        return pair.excludedSubfolders.contains { PathScalars.isStrictDescendant($0, of: node.path) } ? .mixed : .on
     }
 
     private func canToggle(_ node: FolderNode, pair: FolderPair) -> Bool {
@@ -419,14 +419,14 @@ struct FolderTreeView: View {
               !Self.hasEncodedName(node.path) else { return false }
         // A folder inside a left-out folder stays out; tick the parent instead.
         let excludes = draft[pair.id] ?? startingExcludes(pair)
-        return !excludes.contains { node.path.hasPrefix($0 + "/") }
+        return !excludes.contains { PathScalars.isStrictDescendant(node.path, of: $0) }
     }
 
     private func toggle(_ node: FolderNode, pair: FolderPair) {
         guard canToggle(node, pair: pair) else { return }
         var excludes = draft[pair.id] ?? startingExcludes(pair)
         let turningOn = check(node, pair: pair) != .on
-        excludes = excludes.filter { !$0.hasPrefix(node.path + "/") }
+        excludes = excludes.filter { !PathScalars.isStrictDescendant($0, of: node.path) }
         if turningOn { excludes.remove(node.path) } else { excludes.insert(node.path) }
         draft[pair.id] = excludes
     }
@@ -451,8 +451,8 @@ struct FolderTreeView: View {
         if node.path.isEmpty { return FolderSelection.selected(pair, rows: rows) { $0.localBytes } }
         guard let full = rows[node.path]?.localBytes else { return nil }
         guard FolderSelection.isIncluded(node.path, in: pair) else { return full }
-        let inside = pair.excludedSubfolders.filter { $0.hasPrefix(node.path + "/") }
-        let topmost = inside.filter { path in !inside.contains { path.hasPrefix($0 + "/") } }
+        let inside = pair.excludedSubfolders.filter { PathScalars.isStrictDescendant($0, of: node.path) }
+        let topmost = inside.filter { path in !inside.contains { PathScalars.isStrictDescendant(path, of: $0) } }
         return max(0, full - topmost.reduce(0) { $0 + (rows[$1]?.localBytes ?? 0) })
     }
 

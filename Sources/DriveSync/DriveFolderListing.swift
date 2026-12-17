@@ -24,7 +24,7 @@ final class DriveFolderListing {
     }
 
     static func parent(of path: String) -> String {
-        path.split(separator: "/").dropLast().joined(separator: "/")
+        PathScalars.parent(of: path)
     }
 
     var isLoaded: Bool {

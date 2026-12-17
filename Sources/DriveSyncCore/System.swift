@@ -217,6 +217,94 @@ enum Spawn {
     }
 }
 
+public enum PathScalars {
+    public static func split(_ path: String, maxSplits: Int = .max, omittingEmptySubsequences: Bool = true) -> [String] {
+        path.unicodeScalars.split(
+            separator: "/",
+            maxSplits: maxSplits,
+            omittingEmptySubsequences: omittingEmptySubsequences
+        ).map(String.init)
+    }
+
+    public static func lastComponent(of path: String) -> String? {
+        split(path).last
+    }
+
+    public static func parent(of path: String) -> String {
+        split(path).dropLast().joined(separator: "/")
+    }
+
+    public static func firstFolder(of path: String) -> String {
+        let scalars = path.unicodeScalars
+        guard let slash = scalars.firstIndex(of: "/") else { return "" }
+        return String(scalars[..<slash])
+    }
+
+    public static func containsSlash(_ text: String) -> Bool {
+        text.unicodeScalars.contains("/")
+    }
+
+    public static func containsColon(_ text: String) -> Bool {
+        text.unicodeScalars.contains(":")
+    }
+
+    public static func containsNull(_ text: String) -> Bool {
+        text.unicodeScalars.contains("\0")
+    }
+
+    public static func startsWithBytes(_ text: String, _ prefix: String) -> Bool {
+        text.utf8.starts(with: prefix.utf8)
+    }
+
+    public static func containsBytes(_ text: String, _ needle: String) -> Bool {
+        guard !needle.isEmpty else { return true }
+        let hay = Array(text.utf8)
+        let sub = Array(needle.utf8)
+        guard hay.count >= sub.count else { return false }
+        for i in 0...(hay.count - sub.count) where hay[i..<(i + sub.count)].elementsEqual(sub) {
+            return true
+        }
+        return false
+    }
+
+    /// True when `child` begins with `parent` followed immediately by an ASCII `/` byte (`0x2F`) and at least one more byte.
+    public static func isStrictDescendant(_ child: String, of parent: String) -> Bool {
+        guard !parent.isEmpty else { return false }
+        let p = Array(parent.utf8)
+        let c = Array(child.utf8)
+        return c.count > p.count + 1 && c[0..<p.count].elementsEqual(p) && c[p.count] == 0x2F
+    }
+
+    public static func dropDirectoryPrefix(_ directory: String, from path: String) -> String? {
+        let d = Array(directory.utf8)
+        let p = Array(path.utf8)
+        guard p.count >= d.count + 1, p[0..<d.count].elementsEqual(d), p[d.count] == 0x2F else {
+            return nil
+        }
+        return String(decoding: p[(d.count + 1)...], as: UTF8.self)
+    }
+
+    public static func isCaseInsensitiveSame(_ first: String, _ second: String) -> Bool {
+        let left = split(first, omittingEmptySubsequences: false)
+        let right = split(second, omittingEmptySubsequences: false)
+        guard left.count == right.count else { return false }
+        return zip(left, right).allSatisfy { $0.compare($1, options: [.caseInsensitive]) == .orderedSame }
+    }
+
+    public static func isCaseInsensitiveDescendant(_ child: String, of parent: String) -> Bool {
+        let c = split(child, omittingEmptySubsequences: false)
+        let p = split(parent, omittingEmptySubsequences: false)
+        guard c.count > p.count else { return false }
+        return zip(p, c).allSatisfy { $0.compare($1, options: [.caseInsensitive]) == .orderedSame }
+    }
+
+    public static func pathsOverlapCaseInsensitive(_ first: String, _ second: String) -> Bool {
+        isCaseInsensitiveSame(first, second)
+            || isCaseInsensitiveDescendant(first, of: second)
+            || isCaseInsensitiveDescendant(second, of: first)
+    }
+}
+
 public enum Format {
     public static func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)

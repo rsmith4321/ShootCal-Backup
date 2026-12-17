@@ -13,14 +13,14 @@ struct FolderSizes: Codable, Equatable, Sendable {
 /// folders; otherwise everything except `excludedSubfolders` (at any depth) is included.
 enum FolderSelection {
     static func isExcluded(_ path: String, by excludes: some Collection<String>) -> Bool {
-        excludes.contains { path == $0 || path.hasPrefix($0 + "/") }
+        excludes.contains { path == $0 || PathScalars.isStrictDescendant(path, of: $0) }
     }
 
     static func isIncluded(_ path: String, in pair: FolderPair) -> Bool {
         guard !path.isEmpty else { return true }
         if isExcluded(path, by: pair.excludedSubfolders) { return false }
         guard !pair.includeSubfolders.isEmpty else { return true }
-        let top = path.split(separator: "/", maxSplits: 1).first.map(String.init) ?? path
+        let top = PathScalars.split(path, maxSplits: 1).first ?? path
         return pair.includeSubfolders.contains(top)
     }
 
@@ -32,8 +32,8 @@ enum FolderSelection {
             total = Set(pair.includeSubfolders).reduce(0) { $0 + (rows[$1].flatMap(value) ?? 0) }
         }
         let excludes = Set(pair.excludedSubfolders)
-        for path in excludes where !excludes.contains(where: { path.hasPrefix($0 + "/") }) {
-            let top = path.split(separator: "/", maxSplits: 1).first.map(String.init) ?? path
+        for path in excludes where !excludes.contains(where: { PathScalars.isStrictDescendant(path, of: $0) }) {
+            let top = PathScalars.split(path, maxSplits: 1).first ?? path
             guard pair.includeSubfolders.isEmpty || pair.includeSubfolders.contains(top) else { continue }
             total -= rows[path].flatMap(value) ?? 0
         }

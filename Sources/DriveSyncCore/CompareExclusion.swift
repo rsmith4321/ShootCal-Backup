@@ -37,7 +37,7 @@ extension Engine {
                     .filter { seen.insert(Data($0.utf8)).inserted }
                     .map { bracket ? "[\(escapeGlob($0))]" : escapeGlob($0) }
                 if alternatives.count == 1 { return alternatives[0] }
-                let escaped = alternatives.map { $0.replacingOccurrences(of: ",", with: "\\,") }
+                let escaped = alternatives.map { $0.replacingOccurrences(of: ",", with: "\\,", options: .literal) }
                 return "{" + escaped.joined(separator: ",") + "}"
             }.joined()
         }.joined(separator: "/")

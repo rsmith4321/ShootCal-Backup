@@ -175,7 +175,7 @@ struct PairEditor: View {
                 }
                 .frame(width: 60)
                 endpoint(IconTile(symbol: "icloud.fill", tone: .drive, size: 40),
-                         title: pair.destination.isEmpty ? "Choose a Drive folder" : (pair.destination.split(separator: "/").last.map(String.init) ?? pair.destination),
+                         title: pair.destination.isEmpty ? "Choose a Drive folder" : (PathScalars.lastComponent(of: pair.destination) ?? pair.destination),
                          detail: pair.remote.isEmpty ? "Google Drive" : "Google Drive · \(pair.remote)")
             }
         }
@@ -262,7 +262,7 @@ struct PairEditor: View {
         guard !source.isEmpty else { return "" }
         let name = URL(fileURLWithPath: source).lastPathComponent
         let others = profile.pairs.filter { $0.id != pair.id && $0.remote == pair.remote }
-        let parents = Set(others.map { ($0.destination as NSString).deletingLastPathComponent })
+        let parents = Set(others.map { PathScalars.parent(of: $0.destination) })
         guard parents.count == 1, let parent = parents.first, !parent.isEmpty else { return name }
         return parent + "/" + name
     }
@@ -271,14 +271,14 @@ struct PairEditor: View {
     private var sourceConflict: String? {
         // Only a folder being chosen now, so an older backup can still be edited.
         guard !pair.source.isEmpty, isNew || pair.source != savedSource else { return nil }
-        let mine = pair.source.lowercased()
         for other in profile.pairs where other.id != pair.id {
-            let theirs = other.source.lowercased()
-            if mine == theirs { return "“\(other.displayName)” in this backup already backs up this folder." }
-            if mine.hasPrefix(theirs + "/") {
+            if PathScalars.isCaseInsensitiveSame(pair.source, other.source) {
+                return "“\(other.displayName)” in this backup already backs up this folder."
+            }
+            if PathScalars.isCaseInsensitiveDescendant(pair.source, of: other.source) {
                 return "This folder is inside “\(other.displayName)”, which this backup already includes. Tick or untick its folders in the Folders list instead."
             }
-            if theirs.hasPrefix(mine + "/") {
+            if PathScalars.isCaseInsensitiveDescendant(other.source, of: pair.source) {
                 return "This folder contains “\(other.displayName)”, already in this backup. Remove that one from the backup first, or choose another folder."
             }
         }
@@ -403,7 +403,7 @@ struct DriveBrowser: View {
     }
 
     private var breadcrumbs: some View {
-        let parts = path.split(separator: "/").map(String.init)
+        let parts = PathScalars.split(path)
         return HStack(spacing: 2) {
             Button("My Drive") { open("") }.buttonStyle(.link)
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
@@ -423,7 +423,7 @@ struct DriveBrowser: View {
     }
 
     private func leaf(_ value: String) -> String {
-        value.isEmpty ? "My Drive" : (value.split(separator: "/").last.map(String.init) ?? value)
+        value.isEmpty ? "My Drive" : (PathScalars.lastComponent(of: value) ?? value)
     }
 
     private func open(_ path: String) {

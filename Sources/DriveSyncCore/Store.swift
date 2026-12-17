@@ -51,8 +51,9 @@ public enum Paths {
     public static var isInstalledApp: Bool {
         let path = executable.path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return path.contains(".app/Contents/MacOS/")
-            && (path.hasPrefix("/Applications/") || path.hasPrefix(home + "/Applications/"))
+        return PathScalars.containsBytes(path, ".app/Contents/MacOS/")
+            && (PathScalars.isStrictDescendant(path, of: "/Applications")
+                || PathScalars.isStrictDescendant(path, of: home + "/Applications"))
     }
 }
 
@@ -177,8 +178,7 @@ public enum ProfileStore {
 
     private static func validateDestinations(_ profile: Profile, against others: [Profile], resolvingUnknown: Bool) throws {
         func overlaps(_ first: String, _ second: String) -> Bool {
-            let left = first.lowercased(), right = second.lowercased()
-            return left == right || left.hasPrefix(right + "/") || right.hasPrefix(left + "/")
+            PathScalars.pathsOverlapCaseInsensitive(first, second)
         }
 
         var namespaces: [String: DriveNamespace] = [:]
@@ -314,18 +314,21 @@ public enum PairRules {
     public static let reserved = "_Replaced"
 
     public static func validate(_ pair: FolderPair) throws {
-        guard pair.source.hasPrefix("/"), !pair.source.contains("\0") else { throw fail("Choose a local folder.") }
+        guard PathScalars.startsWithBytes(pair.source, "/"), !PathScalars.containsNull(pair.source) else {
+            throw fail("Choose a local folder.")
+        }
         guard Connections.isValidName(pair.remote) else { throw fail("Choose a Google Drive connection.") }
         guard isSafeDrivePath(pair.destination) else {
             throw fail("Choose a Drive folder (not the top level of Drive and not inside _Replaced).")
         }
         for rule in pair.filters {
-            guard (rule.hasPrefix("+ ") || rule.hasPrefix("- ")), rule.count > 2,
+            guard (PathScalars.startsWithBytes(rule, "+ ") || PathScalars.startsWithBytes(rule, "- ")),
+                  rule.utf8.count > 2,
                   !rule.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
                 throw fail("Each filter must start with “+ ” or “- ” followed by a pattern, like “- *.tmp”.")
             }
         }
-        for name in pair.includeSubfolders where name.isEmpty || name.contains("/") {
+        for name in pair.includeSubfolders where name.isEmpty || name == "." || name == ".." || PathScalars.containsSlash(name) {
             throw fail("A selected subfolder name is not valid.")
         }
         for path in pair.excludedSubfolders {
@@ -334,16 +337,16 @@ public enum PairRules {
     }
 
     public static func isSafeDrivePath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.contains(":"),
+        guard !path.isEmpty, !PathScalars.containsColon(path),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
-        return path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+        return PathScalars.split(path, omittingEmptySubsequences: false).allSatisfy {
             !$0.isEmpty && $0 != "." && $0 != ".." && $0.caseInsensitiveCompare(reserved) != .orderedSame
         }
     }
 
     /// Location used by the original daily archive format.
     public static func backupPath(for destination: String, date: Date = Date()) -> String {
-        let parts = destination.split(separator: "/").map(String.init)
+        let parts = PathScalars.split(destination)
         let day = ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: [.withFullDate])
         let parent = parts.dropLast().joined(separator: "/")
         let base = (parent.isEmpty ? "" : parent + "/") + reserved + "/" + day + "/" + (parts.last ?? "")
@@ -351,15 +354,15 @@ public enum PairRules {
     }
 
     static func recoveryRoot(for destination: String) -> String {
-        (destination.split(separator: "/").dropLast().map(String.init) + [reserved]).joined(separator: "/")
+        (PathScalars.split(destination).dropLast() + [reserved]).joined(separator: "/")
     }
 
     public static func versionRoot(for destination: String) -> String {
-        recoveryRoot(for: destination) + "/Versions/" + String(destination.split(separator: "/").last ?? "")
+        recoveryRoot(for: destination) + "/Versions/" + (PathScalars.lastComponent(of: destination) ?? "")
     }
 
     public static func versionBackupPath(for destination: String) -> String {
-        let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-", options: .literal)
         return versionRoot(for: destination) + "/" + timestamp + "_" + UUID().uuidString.lowercased()
     }
 }
@@ -372,7 +375,7 @@ enum SourceCheck {
             throw fail("The local folder “\(path)” isn't available. Check that its drive is connected.")
         }
         guard (st.st_mode & S_IFMT) == S_IFDIR else { throw fail("“\(path)” is not a folder.") }
-        if path.hasPrefix("/Volumes/") && !url.path.hasPrefix("/Volumes/") {
+        if PathScalars.isStrictDescendant(path, of: "/Volumes") && !PathScalars.isStrictDescendant(url.path, of: "/Volumes") {
             throw fail("The drive for “\(path)” isn't connected.")
         }
         let values = try? url.resourceValues(forKeys: [.volumeUUIDStringKey])

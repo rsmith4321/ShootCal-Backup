@@ -1,3 +1,4 @@
+import DriveSyncCore
 import Foundation
 import SwiftUI
 
@@ -25,11 +26,11 @@ struct FolderScopeSelection: Equatable {
     var savedExcludes: [String] { excludes.sorted() }
 
     func parentExcludes(_ path: String) -> Bool {
-        excludes.contains { path.hasPrefix($0 + "/") }
+        excludes.contains { PathScalars.isStrictDescendant(path, of: $0) }
     }
 
     func hasExcludedDescendants(_ path: String) -> Bool {
-        excludes.contains { $0.hasPrefix(path + "/") }
+        excludes.contains { PathScalars.isStrictDescendant($0, of: path) }
     }
 
     func isIncluded(_ path: String) -> Bool {

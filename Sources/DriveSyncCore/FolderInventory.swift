@@ -16,12 +16,12 @@ public struct FolderTotals: Codable, Equatable, Hashable, Sendable {
 /// folder (for a file) or to the folder itself (`includingSelf`).
 func folderAncestors(of path: String, includingSelf: Bool) -> [String] {
     var result = [""]
-    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    let parts = PathScalars.split(path, omittingEmptySubsequences: false)
     let count = includingSelf ? parts.count : parts.count - 1
     guard count > 0 else { return result }
     var current = ""
     for part in parts.prefix(count) {
-        current = current.isEmpty ? String(part) : current + "/" + part
+        current = current.isEmpty ? part : current + "/" + part
         result.append(current)
     }
     return result
@@ -160,7 +160,7 @@ public enum FolderInventory {
             guard let entry = try? decoder.decode(Entry.self, from: pending), !entry.path.isEmpty else {
                 throw invalidListing()
             }
-            let top = entry.path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            let top = PathScalars.split(entry.path, maxSplits: 1, omittingEmptySubsequences: false)
             guard !top[0].isEmpty else { throw invalidListing() }
             if buildsTree {
                 guard entry.isDir || entry.size >= 0 else { throw invalidListing() }
@@ -177,11 +177,11 @@ public enum FolderInventory {
                 return
             }
             if entry.isDir {
-                if top.count == 1 { buckets[String(top[0]), default: 0] += 0 }
+                if top.count == 1 { buckets[top[0], default: 0] += 0 }
                 return
             }
             guard entry.size >= 0 else { throw invalidListing() }
-            let bucket = top.count == 1 ? "" : String(top[0])
+            let bucket = top.count == 1 ? "" : top[0]
             let (size, overflow) = buckets[bucket, default: 0].addingReportingOverflow(entry.size)
             guard !overflow else { throw invalidListing() }
             buckets[bucket] = size

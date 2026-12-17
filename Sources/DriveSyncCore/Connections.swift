@@ -55,7 +55,7 @@ public struct DriveFolder: Hashable, Identifiable, Sendable {
     public var id: String { path }
 }
 
-enum DriveNamespace {
+enum DriveNamespace: Equatable {
     case local(URL)
     case drive(root: String, isWholeDrive: Bool)
     case unresolved(isWholeDrive: Bool)
@@ -100,7 +100,7 @@ public enum Connections {
 
     static func localAliasRoot(for name: String) -> URL? {
         guard let options = testSettings(for: name), options["type"] == "alias",
-              let path = options["remote"], path.hasPrefix("/") else { return nil }
+              let path = options["remote"], PathScalars.startsWithBytes(path, "/") else { return nil }
         return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
     }
 
@@ -148,6 +148,12 @@ public enum Connections {
               var options = test ?? (try? settings(name)), options["type"] == "drive" else {
             return .unresolved(isWholeDrive: false)
         }
+        // Shared With Me is a view that can contain folders from other accounts' namespaces,
+        // and rclone prioritizes shared_with_me over root_folder_id and team_drive on top-level listings.
+        if let shared = options["shared_with_me"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !shared.isEmpty, !["false", "0", "f", "no", "n", "off"].contains(shared) {
+            return .unresolved(isWholeDrive: false)
+        }
         if let root = options["root_folder_id"], !root.isEmpty {
             if let fingerprint = driveRootFingerprint(root) {
                 return .drive(root: fingerprint, isWholeDrive: root == options["team_drive"])
@@ -160,10 +166,6 @@ public enum Connections {
         if let team = options["team_drive"], !team.isEmpty {
             guard let fingerprint = driveRootFingerprint(team) else { return .unresolved(isWholeDrive: false) }
             return .drive(root: fingerprint, isWholeDrive: true)
-        }
-        // Shared With Me is a view that can contain folders from other accounts' namespaces.
-        if let shared = options["shared_with_me"], ["true", "1", "t"].contains(shared.lowercased()) {
-            return .unresolved(isWholeDrive: false)
         }
         guard resolvingUnknown, let fingerprint = resolveRoot(for: name, settings: options) else {
             return .unresolved(isWholeDrive: true)
@@ -200,7 +202,7 @@ public enum Connections {
             guard allowedKeys.contains(key) else {
                 throw fail("This remote uses a setting ShootCal Backup doesn't support (\(key)). Use Connect Google Drive instead.")
             }
-            guard !value.contains("\0") else { throw fail("A remote setting has invalid characters.") }
+            guard !PathScalars.containsNull(value) else { throw fail("A remote setting has invalid characters.") }
         }
     }
 

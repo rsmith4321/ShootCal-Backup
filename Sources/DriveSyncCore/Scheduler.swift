@@ -98,12 +98,13 @@ public enum Scheduler {
     @discardableResult
     public static func installCLI() throws -> URL {
         let header = "#!/bin/sh\n# Installed by ShootCal Backup. Runs ShootCal Backup's command-line mode.\n"
-        let path = Paths.executable.path.replacingOccurrences(of: "'", with: "'\\''")
+        let path = Paths.executable.path.replacingOccurrences(of: "'", with: "'\\''", options: .literal)
         let script = header + "exec '\(path)' \"$@\"\n"
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         for url in cliCandidates {
             let dir = url.deletingLastPathComponent()
             if !FileManager.default.fileExists(atPath: dir.path) {
-                guard url.path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path) else { continue }
+                guard PathScalars.isStrictDescendant(url.path, of: home) else { continue }
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             }
             guard FileManager.default.isWritableFile(atPath: dir.path) else { continue }

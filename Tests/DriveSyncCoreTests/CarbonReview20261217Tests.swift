@@ -147,4 +147,75 @@ extension EngineTests {
         #expect(regex.firstMatch(in: oppositeMixed, range: mixedRange) == nil)
         #expect(regex.firstMatch(in: outsideName, range: outsideRange) != nil)
     }
+
+    @Test func pass3LongMixedNfcNfdAndPrefixOverlappingSubfolderScopeStaysLinearInRclone() throws {
+        // 18+ accented/Hangul characters (would be > 2^18 in unfactored expansion and previously fell back above 8).
+        let longNfc = "한국어_웨딩_사진_백업_폴더_Café_Résumé_Été_Ångström_Über"
+        let longMixed = "한국어_웨딩_사진_백업_폴더_Cafe\u{0301}_Re\u{0301}sume\u{0301}_E\u{0301}te\u{0301}_A\u{030A}ngstro\u{0308}m_U\u{0308}ber"
+        let (profile, basePair) = try makePair()
+        var pair = basePair
+        pair.includeSubfolders = [longNfc, "Café", "Cafeteria"]
+        pair.filters = ["+ \u{0301}*.jpg", "+ *.jpg"]
+
+        let rules = Engine.filterRules(for: pair)
+        let outsideRule = try #require(rules.first { $0.hasPrefix("- /{{") && $0.hasSuffix("}}/**") })
+        // Must remain compact linear O(L), well below ARG_MAX / RE2 limits.
+        #expect(outsideRule.utf8.count < 8_192)
+
+        try write("inside long mixed", "\(longMixed)/keep1.jpg", in: source)
+        try write("inside cafe nfd", "Cafe\u{0301}/keep2.jpg", in: source)
+        try write("inside cafeteria", "Cafeteria/keep3.jpg", in: source)
+        try write("outside cafe plain", "Cafe/skip1.jpg", in: source)
+        try write("outside other", "Other/skip2.jpg", in: source)
+
+        let preview = try Engine.compare(pair, profile: profile, mode: .update)
+        #expect(preview.tallies.upload.files == 3)
+    }
+
+    @Test func pass3CommaWithCombiningMarkInExclusionRuleDoesNotExcludeUnrelatedFile() throws {
+        let targetFile = "Shoots/file,\u{0340}.jpg"
+        let rule = try Engine.exclusionRule(for: targetFile, folder: false)
+        let (profile, basePair) = try makePair()
+        var pair = basePair
+        pair.filters = [rule]
+
+        try write("excluded target", "Shoots/file,\u{0300}.jpg", in: source)
+        try write("must stay included", "Shoots/file.jpg", in: source)
+
+        let preview = try Engine.compare(pair, profile: profile, mode: .update)
+        #expect(preview.tallies.upload.files == 1)
+    }
+
+    @Test func pass3SharedWithMePrecedesTeamDriveAndRootFolderId() throws {
+        Connections.testRemotes["shared_team"] = ["type": "drive", "shared_with_me": "true", "team_drive": "0ATeamDrive"]
+        Connections.testRemotes["shared_root"] = ["type": "drive", "shared_with_me": "1", "root_folder_id": "1RootFolder"]
+        #expect(Connections.namespace(for: "shared_team", resolvingUnknown: false) == .unresolved(isWholeDrive: false))
+        #expect(Connections.namespace(for: "shared_root", resolvingUnknown: false) == .unresolved(isWholeDrive: false))
+    }
+
+    @Test func pass3ScalarPathValidationBlocksCombiningMarkSeparatorsAndLeaksNoPreLaunchDescriptors() throws {
+        #expect(!PairRules.isSafeDrivePath("_Replaced/\u{0301}Sub"))
+        #expect(!PairRules.isSafeDrivePath("Photos:\u{0301}Sub"))
+        #expect(!PairRules.isSafeDrivePath("Photos/../\u{0301}Escape"))
+        #expect(PathScalars.pathsOverlapCaseInsensitive("Shoots", "Shoots/\u{0301}Notes"))
+        #expect(PathScalars.pathsOverlapCaseInsensitive("Backups/Café", "backups/cafe\u{0301}/2026"))
+        #expect(!PathScalars.pathsOverlapCaseInsensitive("Backups/Cafe", "Backups/Cafe\u{0301}"))
+        #expect(TransferActivity.relativePath("C:/\u{0301}Windows") == nil)
+        #expect(TransferActivity.relativePath("https://\u{0301}evil.example/file") == nil)
+        #expect(TransferActivity.relativePath("\\\u{0301}server/share") == nil)
+
+        if let fd = WorkerLife.openLog() {
+            defer { close(fd) }
+            #expect(fd >= 3)
+        }
+
+        let cancelled = try Rclone.stream(
+            ["version"],
+            environment: [:],
+            control: { .cancel },
+            onPauseChange: { _ in },
+            onRecord: { _ in }
+        )
+        #expect(cancelled.cancelled)
+    }
 }

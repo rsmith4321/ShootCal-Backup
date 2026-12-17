@@ -78,6 +78,12 @@ enum WorkerLife {
             try? FileManager.default.moveItem(at: url, to: old)
         }
         let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
-        return fd >= 0 ? fd : nil
+        guard fd >= 0 else { return nil }
+        if fd < 3 {
+            let hi = fcntl(fd, F_DUPFD_CLOEXEC, 3)
+            close(fd)
+            return hi >= 0 ? hi : nil
+        }
+        return fd
     }
 }

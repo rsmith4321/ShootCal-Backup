@@ -148,40 +148,16 @@ public enum Engine {
         let folderExclusions = literalFolderExclusionRules(pair.excludedSubfolders)
         var rules = defaultExcludes + folderExclusions + presetExclusionRules(pair.exclusionPresets) + pair.filters
         if !pair.includeSubfolders.isEmpty {
-            if pair.filters.contains(where: { $0.hasPrefix("+ ") }) {
+            if pair.filters.contains(where: { PathScalars.startsWithBytes($0, "+ ") }) {
                 // rclone uses the first matching rule. Establish the folder boundary before
                 // evaluating custom includes, which otherwise also match outside the picks.
-                var seenSpellings = Set<Data>()
-                let expandedNames = pair.includeSubfolders
-                    .flatMap(unicodeSpellings)
-                    .filter { seenSpellings.insert(Data($0.utf8)).inserted }
-                let outside = SubfolderScope(names: expandedNames).outsidePattern
+                let outside = SubfolderScope(names: pair.includeSubfolders).outsidePattern
                 rules = ["- /*", "- /{{\(outside)}}/**"] + rules
             }
             rules += pair.includeSubfolders.sorted().map { "+ /\(unicodeSpellingPath($0))/**" }
             rules.append("- *")
         }
         return rules
-    }
-
-    private static func unicodeSpellings(of name: String) -> [String] {
-        let charChoices: [[String]] = name.map { character in
-            let literal = String(character)
-            var seen = Set<Data>()
-            return [literal, literal.precomposedStringWithCanonicalMapping, literal.decomposedStringWithCanonicalMapping]
-                .filter { seen.insert(Data($0.utf8)).inserted }
-        }
-        let multiCount = charChoices.filter { $0.count > 1 }.count
-        guard multiCount <= 8 else {
-            var seen = Set<Data>()
-            return [name, name.precomposedStringWithCanonicalMapping, name.decomposedStringWithCanonicalMapping]
-                .filter { seen.insert(Data($0.utf8)).inserted }
-        }
-        var results = [""]
-        for choices in charChoices {
-            results = results.flatMap { prefix in choices.map { prefix + $0 } }
-        }
-        return results
     }
 
     /// The backup's rules without its folder selection: system clutter, presets and extra filters.
@@ -539,41 +515,162 @@ public enum Engine {
     }
 }
 
-/// Builds a RE2 expression that matches a first path component outside the selected folders.
-/// RE2 has no negative lookahead. At each prefix, a nonmatching next scalar leaves the scope,
-/// and a shorter name is outside the scope unless that prefix is itself a selected name.
+/// Builds a linear-size RE2 expression that matches a first path component outside the selected
+/// folders across all canonical NFC/NFD/literal Unicode spellings.
+/// RE2 has no negative lookahead. We construct an NFA over per-character scalar spellings,
+/// determinize it via subset construction, and factor single-target diamonds so mixed NFC/NFD
+/// names of arbitrary length compile in O(L) space without exponential string expansion.
 private final class SubfolderScope {
-    private var selected = false
-    private var children: [Unicode.Scalar: SubfolderScope] = [:]
+    private struct DFANode {
+        var accepting: Bool
+        var children: [Unicode.Scalar: Int] = [:]
+    }
 
-    private init() {}
+    private struct NodeSummary {
+        let exitChoices: [String]
+        let targets: [(prefix: String, target: Int)]
+        var uniqueTargetCount: Int { Set(targets.map(\.target)).count }
+        var exitOnlyPattern: String { "(?:\(exitChoices.joined(separator: "|")))?" }
+    }
 
-    convenience init(names: [String]) {
-        self.init()
-        for name in names {
-            var node = self
-            for scalar in name.unicodeScalars {
-                let child = node.children[scalar] ?? SubfolderScope()
-                node.children[scalar] = child
-                node = child
-            }
-            node.selected = true
+    private let dfa: [DFANode]
+    private let inDegree: [Int]
+    private var summaryMemo: [Int: NodeSummary] = [:]
+    private var outsideMemo: [Int: String] = [:]
+
+    init(names: [String]) {
+        var nfaTransitions: [[Unicode.Scalar: Set<Int>]] = [[:]]
+        var nfaAccepting = Set<Int>()
+        func addState() -> Int {
+            nfaTransitions.append([:])
+            return nfaTransitions.count - 1
         }
+
+        for name in names {
+            var current = 0
+            for character in name {
+                let literal = String(character)
+                var seen = Set<Data>()
+                let spellings = [literal, literal.precomposedStringWithCanonicalMapping,
+                                 literal.decomposedStringWithCanonicalMapping]
+                    .filter { seen.insert(Data($0.utf8)).inserted }
+                    .map { Array($0.unicodeScalars) }
+                    .filter { !$0.isEmpty }
+                guard !spellings.isEmpty else { continue }
+                let next = addState()
+                for scalars in spellings {
+                    var step = current
+                    for index in 0..<scalars.count {
+                        let target = (index == scalars.count - 1) ? next : addState()
+                        nfaTransitions[step][scalars[index], default: []].insert(target)
+                        step = target
+                    }
+                }
+                current = next
+            }
+            nfaAccepting.insert(current)
+        }
+
+        let startSubset: Set<Int> = [0]
+        var nodes: [DFANode] = [DFANode(accepting: !nfaAccepting.isDisjoint(with: startSubset))]
+        var subsetToID: [Set<Int>: Int] = [startSubset: 0]
+        var queue: [Set<Int>] = [startSubset]
+        var head = 0
+        while head < queue.count {
+            let subset = queue[head]
+            head += 1
+            let nodeID = subsetToID[subset]!
+            var outgoing: [Unicode.Scalar: Set<Int>] = [:]
+            for nfaState in subset {
+                for (scalar, targets) in nfaTransitions[nfaState] {
+                    outgoing[scalar, default: []].formUnion(targets)
+                }
+            }
+            for scalar in outgoing.keys.sorted() {
+                let nextSubset = outgoing[scalar]!
+                let childID: Int
+                if let existing = subsetToID[nextSubset] {
+                    childID = existing
+                } else {
+                    childID = nodes.count
+                    subsetToID[nextSubset] = childID
+                    nodes.append(DFANode(accepting: !nfaAccepting.isDisjoint(with: nextSubset)))
+                    queue.append(nextSubset)
+                }
+                nodes[nodeID].children[scalar] = childID
+            }
+        }
+
+        var degrees = [Int](repeating: 0, count: nodes.count)
+        for node in nodes {
+            for childID in node.children.values {
+                degrees[childID] += 1
+            }
+        }
+        self.dfa = nodes
+        self.inDegree = degrees
+    }
+
+    private static func literal(_ scalar: Unicode.Scalar) -> String {
+        "\\x{\(String(scalar.value, radix: 16))}"
+    }
+
+    private func summary(of id: Int) -> NodeSummary {
+        if let cached = summaryMemo[id] { return cached }
+        let node = dfa[id]
+        let scalars = node.children.keys.sorted()
+        let forbidden = scalars.map(Self.literal).joined()
+        var exitChoices = ["[^/\(forbidden)][^/]*"]
+        var targets: [(prefix: String, target: Int)] = []
+
+        for scalar in scalars {
+            guard let childID = node.children[scalar] else { continue }
+            let lit = Self.literal(scalar)
+            if inDegree[childID] == 1 && !dfa[childID].accepting {
+                let sub = summary(of: childID)
+                if sub.uniqueTargetCount <= 1 {
+                    exitChoices.append("\(lit)\(sub.exitOnlyPattern)")
+                    if !sub.targets.isEmpty {
+                        let targetID = sub.targets[0].target
+                        let combined = sub.targets.count == 1
+                            ? sub.targets[0].prefix
+                            : "(?:\(sub.targets.map(\.prefix).joined(separator: "|")))"
+                        targets.append((prefix: "\(lit)\(combined)", target: targetID))
+                    }
+                    continue
+                }
+            }
+            targets.append((prefix: lit, target: childID))
+        }
+
+        let built = NodeSummary(exitChoices: exitChoices, targets: targets)
+        summaryMemo[id] = built
+        return built
+    }
+
+    private func outside(of id: Int) -> String {
+        if let cached = outsideMemo[id] { return cached }
+        let s = summary(of: id)
+        var choices = s.exitChoices
+        var groupedOrder: [Int] = []
+        var groupedPrefixes: [Int: [String]] = [:]
+        for item in s.targets {
+            if groupedPrefixes[item.target] == nil { groupedOrder.append(item.target) }
+            groupedPrefixes[item.target, default: []].append(item.prefix)
+        }
+        for targetID in groupedOrder {
+            let prefixes = groupedPrefixes[targetID]!
+            let prefixExpr = prefixes.count == 1 ? prefixes[0] : "(?:\(prefixes.joined(separator: "|")))"
+            choices.append("\(prefixExpr)\(outside(of: targetID))")
+        }
+        let expression = "(?:\(choices.joined(separator: "|")))"
+        let result = dfa[id].accepting ? expression : expression + "?"
+        outsideMemo[id] = result
+        return result
     }
 
     var outsidePattern: String {
-        let scalars = children.keys.sorted()
-        func literal(_ scalar: Unicode.Scalar) -> String {
-            "\\x{\(String(scalar.value, radix: 16))}"
-        }
-        let forbidden = scalars.map(literal).joined()
-        var choices = ["[^/\(forbidden)][^/]*"]
-        for scalar in scalars {
-            guard let child = children[scalar] else { continue }
-            choices.append("\(literal(scalar))\(child.outsidePattern)")
-        }
-        let expression = "(?:\(choices.joined(separator: "|")))"
-        return selected ? expression : expression + "?"
+        outside(of: 0)
     }
 }
 
@@ -589,7 +686,7 @@ final class TreeBuilder {
 
     func add(path: String, status: ItemStatus, size: Int64?) {
         var node = self
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        let parts = PathScalars.split(path, omittingEmptySubsequences: true)
         for (index, part) in parts.enumerated() {
             node.tallies[status].files += 1
             node.tallies[status].bytes += size ?? 0

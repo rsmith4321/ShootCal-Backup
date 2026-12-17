@@ -58,13 +58,13 @@ public enum Versions {
         let oldRoot = PairRules.recoveryRoot(for: pair.destination)
         let legacy = try listing(oldRoot, pair: pair, options: ["--dirs-only", "--recursive", "--max-depth", "2",
                                                                "--exclude", "/Versions/**"], missingIsEmpty: true)
-        let leaf = pair.destination.split(separator: "/").last
+        let leaf = PathScalars.lastComponent(of: pair.destination)
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.timeZone = .current
         for item in legacy {
-            let parts = item.Path.split(separator: "/")
+            let parts = PathScalars.split(item.Path)
             guard parts.count == 2, parts[1] == leaf, parts[0].count == 10,
-                  let date = formatter.date(from: String(parts[0])) else { continue }
+                  let date = formatter.date(from: parts[0]) else { continue }
             snapshots.append(ArchiveSnapshot(path: oldRoot + "/" + item.Path, date: date, isDailyArchive: true))
         }
         guard Set(snapshots.map(\.path)).count == snapshots.count else {
@@ -74,16 +74,18 @@ public enum Versions {
     }
 
     private static func safeName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+        !name.isEmpty && name != "." && name != ".." && !PathScalars.containsSlash(name) && !PathScalars.containsNull(name)
     }
 
     private static func path(for snapshot: ArchiveSnapshot, pair: FolderPair, components: [String]) throws -> String {
         try PairRules.validate(pair)
         guard components.allSatisfy(safeName) else { throw fail("Choose a file inside this recovery folder.") }
-        let root = PairRules.recoveryRoot(for: pair.destination) + "/"
-        guard snapshot.path.hasPrefix(root) else { throw fail("Choose a version from this folder.") }
-        let tail = snapshot.path.dropFirst(root.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        let leaf = String(pair.destination.split(separator: "/").last ?? "")
+        let root = PairRules.recoveryRoot(for: pair.destination)
+        guard let tailString = PathScalars.dropDirectoryPrefix(root, from: snapshot.path) else {
+            throw fail("Choose a version from this folder.")
+        }
+        let tail = PathScalars.split(tailString, omittingEmptySubsequences: false)
+        let leaf = PathScalars.lastComponent(of: pair.destination) ?? ""
         guard tail.allSatisfy(safeName),
               (tail.count == 3 && tail[0] == "Versions" && tail[1] == leaf) ||
               (tail.count == 2 && tail[0] != "Versions" && tail[1] == leaf) else {

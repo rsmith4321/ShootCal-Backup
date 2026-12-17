@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.8
+
+- Picked subfolders now compile into a compact character-factored filter graph, matching mixed NFC and NFD spellings of any length (including long Korean and accented folder names and overlapping prefixes) without filter blowup.
+- Hardened path separator, drive prefix, and literal punctuation escaping across folder validation, Compare exclusions, recovery version paths, and CLI wrapper installation when combining marks follow `/`, `:`, `,`, or `'`.
+- `shared_with_me` Google Drive connections now always take precedence over `team_drive` and `root_folder_id` during destination namespace validation, matching rclone's top-level listing behavior.
+- Background worker log setup keeps standard output and standard error open even if inherited low file descriptors were closed, and engine runs allocate pipes and reader threads only when launching rclone.
+
 ## 0.4.7
 
 - Single-file exclusions from Compare now preserve balanced filter syntax when a file name ends with Unicode whitespace characters that have multiple canonical encodings, and picked subfolders match mixed NFC and NFD spellings when custom include filters are active.

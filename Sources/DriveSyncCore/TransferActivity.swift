@@ -53,19 +53,18 @@ struct TransferActivity: Codable, Hashable, Sendable {
 
     static func relativePath(_ path: String) -> String? {
         guard !path.isEmpty, path.utf8.count <= 4096,
-              !path.hasPrefix("\\"), !path.contains("://"),
+              !PathScalars.startsWithBytes(path, "\\"), !PathScalars.containsBytes(path, "://"),
               !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let parts = PathScalars.split(path, omittingEmptySubsequences: false)
         guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
         // Reject drive-qualified absolute paths alongside POSIX absolute and UNC paths.
-        let prefix = path.prefix(3)
-        if prefix.count == 3, prefix.dropFirst().first == ":", prefix.last == "/" || prefix.last == "\\" { return nil }
+        let prefix = Array(path.unicodeScalars.prefix(3))
+        if prefix.count == 3, prefix[1] == ":", prefix[2] == "/" || prefix[2] == "\\" { return nil }
         return path
     }
 
     static func folder(for path: String) -> String {
-        guard let slash = path.firstIndex(of: "/") else { return "" }
-        return String(path[..<slash])
+        PathScalars.firstFolder(of: path)
     }
 
     static func completionDate(_ value: Any?) -> Date? {
