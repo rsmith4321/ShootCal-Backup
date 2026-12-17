@@ -152,9 +152,9 @@ public enum Engine {
                 // rclone uses the first matching rule. Establish the folder boundary before
                 // evaluating custom includes, which otherwise also match outside the picks.
                 var seenSpellings = Set<Data>()
-                let expandedNames = pair.includeSubfolders.flatMap {
-                    [$0, $0.precomposedStringWithCanonicalMapping, $0.decomposedStringWithCanonicalMapping]
-                }.filter { seenSpellings.insert(Data($0.utf8)).inserted }
+                let expandedNames = pair.includeSubfolders
+                    .flatMap(unicodeSpellings)
+                    .filter { seenSpellings.insert(Data($0.utf8)).inserted }
                 let outside = SubfolderScope(names: expandedNames).outsidePattern
                 rules = ["- /*", "- /{{\(outside)}}/**"] + rules
             }
@@ -162,6 +162,26 @@ public enum Engine {
             rules.append("- *")
         }
         return rules
+    }
+
+    private static func unicodeSpellings(of name: String) -> [String] {
+        let charChoices: [[String]] = name.map { character in
+            let literal = String(character)
+            var seen = Set<Data>()
+            return [literal, literal.precomposedStringWithCanonicalMapping, literal.decomposedStringWithCanonicalMapping]
+                .filter { seen.insert(Data($0.utf8)).inserted }
+        }
+        let multiCount = charChoices.filter { $0.count > 1 }.count
+        guard multiCount <= 8 else {
+            var seen = Set<Data>()
+            return [name, name.precomposedStringWithCanonicalMapping, name.decomposedStringWithCanonicalMapping]
+                .filter { seen.insert(Data($0.utf8)).inserted }
+        }
+        var results = [""]
+        for choices in charChoices {
+            results = results.flatMap { prefix in choices.map { prefix + $0 } }
+        }
+        return results
     }
 
     /// The backup's rules without its folder selection: system clutter, presets and extra filters.

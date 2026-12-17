@@ -216,6 +216,14 @@ public enum ProfileStore {
                         }
                     case (.local, .drive), (.drive, .local):
                         conflict = false
+                    case (.drive(_, let leftWhole), .unresolved(let rightWhole)),
+                         (.unresolved(let leftWhole), .drive(_, let rightWhole)),
+                         (.unresolved(let leftWhole), .unresolved(let rightWhole)):
+                        let bothWholeDrive = leftWhole && rightWhole
+                        if resolvingUnknown && (pathsOverlap || !bothWholeDrive) {
+                            throw unverifiedOverlap(pair, existing, backupName: name)
+                        }
+                        conflict = false
                     default:
                         if pathsOverlap && resolvingUnknown { throw unverifiedOverlap(pair, existing, backupName: name) }
                         conflict = false

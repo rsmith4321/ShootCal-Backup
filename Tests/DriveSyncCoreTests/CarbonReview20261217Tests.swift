@@ -87,4 +87,64 @@ extension EngineTests {
             try ProfileStore.delete(profile.id)
         }
     }
+
+    @Test func pass2ExclusionRuleHandlesMultiSpellingTrailingUnicodeWhitespace() throws {
+        // U+2000 (EN QUAD) canonically normalizes to U+2002 (EN SPACE) AND is in CharacterSet.whitespaces.
+        let path = "Shoots/TrailingQuad\u{2000}"
+        let rule = try Engine.exclusionRule(for: path, folder: false)
+        #expect(rule == rule.trimmingCharacters(in: .whitespacesAndNewlines))
+        let opens = rule.filter { $0 == "{" }.count
+        let closes = rule.filter { $0 == "}" }.count
+        #expect(opens == closes)
+
+        let (profile, basePair) = try makePair()
+        var pair = basePair
+        pair.filters = [rule]
+        try write("excluded quad", path, in: source)
+        try write("kept normal", "Shoots/Keep.jpg", in: source)
+
+        let preview = try Engine.compare(pair, profile: profile, mode: .update)
+        #expect(preview.tallies.upload.files == 1)
+    }
+
+    @Test func pass2SharedWithMeUnresolvedRemoteBlocksDisjointPathOverlapAtRuntime() throws {
+        Connections.testRemotes["whole_team"] = ["type": "drive", "team_drive": "0AWholeTeamDrive"]
+        Connections.testRemotes["shared_view"] = ["type": "drive", "shared_with_me": "true"]
+
+        let first = FolderPair(name: "Team", source: source.path, remote: "whole_team",
+                               destination: "MyStudio/Archive/Photos", sourceIdentity: try SourceCheck.identify(source.path))
+        let second = FolderPair(name: "Shared", source: source.path, remote: "shared_view",
+                                destination: "Archive/Photos", sourceIdentity: try SourceCheck.identify(source.path))
+
+        let firstProfile = Profile(name: "TeamProfile", pairs: [first])
+        try JSON.write(firstProfile, to: ProfileStore.url(firstProfile.id))
+
+        let secondProfile = Profile(name: "SharedProfile", pairs: [second])
+        // Offline save remains allowed, while runtime validation refuses unverified shared_with_me namespace shift.
+        try ProfileStore.validateDestinations(secondProfile, resolvingUnknown: false)
+        #expect(throws: DriveSyncError.self) {
+            try ProfileStore.validateDestinations(secondProfile, resolvingUnknown: true)
+        }
+    }
+
+    @Test func pass2IncludeSubfolderScopeHandlesMixedNfcNfdSpellingsWithCustomIncludes() throws {
+        // Rule authored with mixed NFD + NFC ("Cafe\u{0301}_Résumé"), while remote uses opposite mixed ("Café_Re\u{0301}sumé").
+        let authored = "Cafe\u{0301}_Résumé"
+        let oppositeMixed = "Café_Re\u{0301}sumé"
+        let (_, basePair) = try makePair()
+        var pair = basePair
+        pair.includeSubfolders = [authored]
+        pair.filters = ["+ *.jpg"]
+
+        let rules = Engine.filterRules(for: pair)
+        let outsideRule = try #require(rules.first { $0.hasPrefix("- /{{") && $0.hasSuffix("}}/**") })
+        let innerRegex = String(outsideRule.dropFirst("- /{{".count).dropLast("}}/**".count))
+        let regex = try NSRegularExpression(pattern: "^\(innerRegex)$")
+        let mixedRange = NSRange(oppositeMixed.startIndex..<oppositeMixed.endIndex, in: oppositeMixed)
+        let outsideName = "Other"
+        let outsideRange = NSRange(outsideName.startIndex..<outsideName.endIndex, in: outsideName)
+        // Mixed NFC/NFD spelling of the selected subfolder must NOT be treated as outside the scope!
+        #expect(regex.firstMatch(in: oppositeMixed, range: mixedRange) == nil)
+        #expect(regex.firstMatch(in: outsideName, range: outsideRange) != nil)
+    }
 }

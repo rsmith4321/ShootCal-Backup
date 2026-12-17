@@ -6,7 +6,7 @@ with the app closed. Uploads use [rclone](https://rclone.org), which ships insid
 
 ## Install
 
-Download **ShootCal-Backup-0.4.6-Apple-Silicon.zip** for an M-series Mac. Open the ZIP, move
+Download **ShootCal-Backup-0.4.7-Apple-Silicon.zip** for an M-series Mac. Open the ZIP, move
 **ShootCal Backup.app** to Applications, and open it. Both ShootCal Backup and its sync engine run natively
 on Apple silicon without Rosetta.
 [ShootCal Backup website](https://backup.shootcal.com/) · [Download ShootCal Backup](https://github.com/rsmith4321/ShootCal-Backup/releases/latest)

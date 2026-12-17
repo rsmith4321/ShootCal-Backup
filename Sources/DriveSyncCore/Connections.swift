@@ -58,7 +58,7 @@ public struct DriveFolder: Hashable, Identifiable, Sendable {
 enum DriveNamespace {
     case local(URL)
     case drive(root: String, isWholeDrive: Bool)
-    case unresolved
+    case unresolved(isWholeDrive: Bool)
 }
 
 /// Google Drive connections. The list of names lives in `connections.json`;
@@ -145,22 +145,29 @@ public enum Connections {
         let connection = test == nil ? (try? all().first { $0.name == name }) ?? nil : nil
         if let stored = connection?.driveRootFingerprint { return .drive(root: stored, isWholeDrive: true) }
         guard test != nil || connection != nil,
-              var options = test ?? (try? settings(name)), options["type"] == "drive" else { return .unresolved }
+              var options = test ?? (try? settings(name)), options["type"] == "drive" else {
+            return .unresolved(isWholeDrive: false)
+        }
         if let root = options["root_folder_id"], !root.isEmpty {
             if let fingerprint = driveRootFingerprint(root) {
                 return .drive(root: fingerprint, isWholeDrive: root == options["team_drive"])
             }
-            guard root == "root", options["team_drive"]?.isEmpty != false else { return .unresolved }
+            guard root == "root", options["team_drive"]?.isEmpty != false else {
+                return .unresolved(isWholeDrive: false)
+            }
             options.removeValue(forKey: "root_folder_id")
         }
-        if let team = options["team_drive"], let fingerprint = driveRootFingerprint(team) {
+        if let team = options["team_drive"], !team.isEmpty {
+            guard let fingerprint = driveRootFingerprint(team) else { return .unresolved(isWholeDrive: false) }
             return .drive(root: fingerprint, isWholeDrive: true)
         }
         // Shared With Me is a view that can contain folders from other accounts' namespaces.
         if let shared = options["shared_with_me"], ["true", "1", "t"].contains(shared.lowercased()) {
-            return .unresolved
+            return .unresolved(isWholeDrive: false)
         }
-        guard resolvingUnknown, let fingerprint = resolveRoot(for: name, settings: options) else { return .unresolved }
+        guard resolvingUnknown, let fingerprint = resolveRoot(for: name, settings: options) else {
+            return .unresolved(isWholeDrive: true)
+        }
         if let connection { try? rememberRoot(fingerprint, for: connection) }
         return .drive(root: fingerprint, isWholeDrive: true)
     }

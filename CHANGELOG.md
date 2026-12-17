@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7
+
+- Single-file exclusions from Compare now preserve balanced filter syntax when a file name ends with Unicode whitespace characters that have multiple canonical encodings, and picked subfolders match mixed NFC and NFD spellings when custom include filters are active.
+- Backups using `shared_with_me` or unresolved subfolder-rooted Google Drive connections now block unverified cross-connection runs even when relative destination paths look different, while keeping offline saves and disjoint whole-Drive backups unobstructed.
+- Detached background backup workers close unrelated file descriptors on launch so concurrent scans never wait on inherited pipe handles.
+
 ## 0.4.6
 
 - Picked subfolders and single-file exclusions from Compare now match accented and international names across macOS and Google Drive Unicode spellings, matching whole-folder exclusions.

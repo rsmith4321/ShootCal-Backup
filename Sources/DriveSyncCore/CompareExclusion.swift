@@ -16,24 +16,26 @@ extension Engine {
             throw fail("ShootCal Backup couldn't save this path as an exclusion. Filter paths must be relative and contain no line breaks or control characters.")
         }
         if folder { return literalFolderExclusionRule(path) }
-        var pattern = unicodeSpellingPath(path)
         // Encode trailing whitespace so an edit in Extra Filters preserves the exact name.
-        if let last = scalars.last, CharacterSet.whitespaces.contains(last) {
-            pattern.unicodeScalars.removeLast()
-            pattern += "[\(last)]"
-        }
-        return "- /" + pattern
+        return "- /" + unicodeSpellingPath(path, bracketTrailingWhitespace: true)
     }
 
-    static func unicodeSpellingPath(_ path: String) -> String {
+    static func unicodeSpellingPath(_ path: String, bracketTrailingWhitespace: Bool = false) -> String {
         let components = path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
-        return components.map { component in
-            String(component).map { character in
+        return components.enumerated().map { componentIndex, component in
+            let isLastComponent = componentIndex == components.count - 1
+            let chars = Array(String(component))
+            return chars.enumerated().map { charIndex, character in
+                let isTrailingChar = isLastComponent && charIndex == chars.count - 1
+                let bracket = bracketTrailingWhitespace && isTrailingChar
+                    && character.unicodeScalars.allSatisfy { CharacterSet.whitespaces.contains($0) }
                 let literal = String(character)
                 let spellings = [literal, literal.precomposedStringWithCanonicalMapping,
                                  literal.decomposedStringWithCanonicalMapping]
                 var seen = Set<Data>()
-                let alternatives = spellings.filter { seen.insert(Data($0.utf8)).inserted }.map(escapeGlob)
+                let alternatives = spellings
+                    .filter { seen.insert(Data($0.utf8)).inserted }
+                    .map { bracket ? "[\(escapeGlob($0))]" : escapeGlob($0) }
                 if alternatives.count == 1 { return alternatives[0] }
                 let escaped = alternatives.map { $0.replacingOccurrences(of: ",", with: "\\,") }
                 return "{" + escaped.joined(separator: ",") + "}"
