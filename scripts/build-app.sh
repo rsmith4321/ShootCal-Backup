@@ -36,6 +36,7 @@ cp Resources/sign-in-page.html "$app/Contents/Resources/"
 # Quick setup's Google OAuth client (ShootCal's project). Kept out of the public repository.
 if [[ -f Resources/quick-setup-client.json ]]; then
   cp Resources/quick-setup-client.json "$app/Contents/Resources/"
+  chmod 0644 "$app/Contents/Resources/quick-setup-client.json"
 else
   echo "Note: Resources/quick-setup-client.json is missing; Quick setup will be unavailable." >&2
 fi

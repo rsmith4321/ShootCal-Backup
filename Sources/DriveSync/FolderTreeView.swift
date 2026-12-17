@@ -414,7 +414,9 @@ struct FolderTreeView: View {
     }
 
     private func canToggle(_ node: FolderNode, pair: FolderPair) -> Bool {
-        guard !node.path.isEmpty, inventory?.rows[pair.id] != nil, !Self.hasEncodedName(node.path) else { return false }
+        guard !node.path.isEmpty, inventory?.rows[pair.id] != nil,
+              pair.includeSubfolders.isEmpty || (inventory?.localMeasuredAt != nil && inventory?.isRefreshing == false),
+              !Self.hasEncodedName(node.path) else { return false }
         // A folder inside a left-out folder stays out; tick the parent instead.
         let excludes = draft[pair.id] ?? startingExcludes(pair)
         return !excludes.contains { node.path.hasPrefix($0 + "/") }

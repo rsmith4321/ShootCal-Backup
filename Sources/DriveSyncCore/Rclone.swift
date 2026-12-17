@@ -42,6 +42,7 @@ enum Rclone {
         group.enter()
         DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
         try process.run()
+        Spawn.endWithApp(process)
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning {
             if Date() > deadline || Task.isCancelled {
@@ -155,6 +156,8 @@ enum Rclone {
                 try Spawn.protectEngine(process)
                 try gate.fileHandleForWriting.write(contentsOf: Data("start\n".utf8))
                 try gate.fileHandleForWriting.close()
+            } else {
+                Spawn.endWithApp(process)
             }
         } catch {
             try? gate?.fileHandleForWriting.close()

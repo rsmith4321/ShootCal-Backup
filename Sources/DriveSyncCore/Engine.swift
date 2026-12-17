@@ -151,10 +151,14 @@ public enum Engine {
             if pair.filters.contains(where: { $0.hasPrefix("+ ") }) {
                 // rclone uses the first matching rule. Establish the folder boundary before
                 // evaluating custom includes, which otherwise also match outside the picks.
-                let outside = SubfolderScope(names: pair.includeSubfolders).outsidePattern
+                var seenSpellings = Set<Data>()
+                let expandedNames = pair.includeSubfolders.flatMap {
+                    [$0, $0.precomposedStringWithCanonicalMapping, $0.decomposedStringWithCanonicalMapping]
+                }.filter { seenSpellings.insert(Data($0.utf8)).inserted }
+                let outside = SubfolderScope(names: expandedNames).outsidePattern
                 rules = ["- /*", "- /{{\(outside)}}/**"] + rules
             }
-            rules += pair.includeSubfolders.sorted().map { "+ /\(escapeGlob($0))/**" }
+            rules += pair.includeSubfolders.sorted().map { "+ /\(unicodeSpellingPath($0))/**" }
             rules.append("- *")
         }
         return rules

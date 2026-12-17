@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.6
+
+- Picked subfolders and single-file exclusions from Compare now match accented and international names across macOS and Google Drive Unicode spellings, matching whole-folder exclusions.
+- Before starting a backup across two imported Google Drive connections when one is rooted inside a subfolder, ShootCal Backup verifies the Drive folder ancestry so overlapping destinations cannot run into the same folder.
+- Re-choosing a recreated Mac folder at the same path refreshes its folder identity cleanly, and `shootcal-backup add` resolves symlinked leaf folders to their real folder path.
+- `shootcal-backup run` now stops on unrecognized command-line flags instead of starting a live upload, and deleting a backup checks for a backup process that is still starting up.
+- Background size refreshes and engine pipes close cleanly without blocking when a folder scan stops early, and macOS sleep-prevention assertions release promptly when a run finishes.
+
 ## 0.4.5
 
 - Moved nightly scheduling controls out of Options into a Scheduled Backup box directly above Folders on each backup's page, so you can toggle nightly runs, pick the start time, set a time limit or run until done, and configure battery/thermal pauses without opening a sheet.

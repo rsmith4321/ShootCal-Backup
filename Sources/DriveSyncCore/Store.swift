@@ -201,21 +201,25 @@ public enum ProfileStore {
                     let leftPath = left.appendingPathComponent(existing.destination).resolvingSymlinksInPath().path
                     let rightPath = right.appendingPathComponent(pair.destination).resolvingSymlinksInPath().path
                     conflict = overlaps(leftPath, rightPath)
-                } else if pathsOverlap {
+                } else {
                     switch (namespace(existing.remote), namespace(pair.remote)) {
                     case (.drive(let left, let leftIsWholeDrive), .drive(let right, let rightIsWholeDrive)):
-                        if left != right, !(leftIsWholeDrive && rightIsWholeDrive), resolvingUnknown {
-                            throw unverifiedOverlap(pair, existing, backupName: name)
+                        if left == right {
+                            conflict = pathsOverlap
+                        } else if leftIsWholeDrive && rightIsWholeDrive {
+                            conflict = false
+                        } else {
+                            if resolvingUnknown {
+                                throw unverifiedOverlap(pair, existing, backupName: name)
+                            }
+                            conflict = false
                         }
-                        conflict = left == right
                     case (.local, .drive), (.drive, .local):
                         conflict = false
                     default:
-                        if resolvingUnknown { throw unverifiedOverlap(pair, existing, backupName: name) }
+                        if pathsOverlap && resolvingUnknown { throw unverifiedOverlap(pair, existing, backupName: name) }
                         conflict = false
                     }
-                } else {
-                    conflict = false
                 }
                 if conflict {
                     throw fail("“\(pair.displayName)” overlaps “\(existing.destination)” in backup “\(name)”. Choose separate Drive folders so one backup cannot change the other's files.")
@@ -254,12 +258,16 @@ public enum ProfileStore {
             pair.name = pair.name.trimmingCharacters(in: .whitespacesAndNewlines)
             pair.destination = pair.destination.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             try PairRules.validate(pair)
-            // Keep the saved identity on ordinary edits. A new or changed folder is checked on disk.
-            if let old = previous?.pairs.first(where: { $0.id == pair.id && $0.source == pair.source }),
-               let identity = old.sourceIdentity {
+            // Keep the saved identity on ordinary edits. A new, changed, or explicitly re-chosen folder is checked on disk.
+            if let explicitIdentity = pair.sourceIdentity,
+               let old = previous?.pairs.first(where: { $0.id == pair.id && $0.source == pair.source }),
+               let identity = old.sourceIdentity,
+               explicitIdentity == identity {
                 pair.sourceIdentity = identity
             } else {
-                pair.sourceIdentity = try SourceCheck.identify(pair.source)
+                let identified = try SourceCheck.identify(pair.source)
+                pair.source = identified.path
+                pair.sourceIdentity = identified
             }
             profile.pairs[index] = pair
         }
@@ -279,7 +287,7 @@ public enum ProfileStore {
     }
 
     public static func delete(_ id: UUID) throws {
-        guard let lock = try FileLock.tryAcquire(RunStore.runLock) else {
+        guard let lock = try FileLock.tryAcquire(RunStore.runLock), !RunStore.hasLaunchReservation() else {
             throw fail("Wait for the running backup to finish before deleting this backup.")
         }
         defer { _ = lock }

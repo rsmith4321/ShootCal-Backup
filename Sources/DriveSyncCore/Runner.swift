@@ -130,7 +130,7 @@ public enum RunStore {
     }
 
     /// Call with the run lock held.
-    private static func hasLaunchReservation() -> Bool {
+    static func hasLaunchReservation() -> Bool {
         Spawn.reapAbandonedEngine()
         return hasStartingRun() || Spawn.hasRunningEngine
     }
@@ -430,7 +430,7 @@ public enum RunStore {
     }
 
     /// Complete a read-only pass over the entire selection before any pair can write to Drive.
-    private static func compareSelectedFolders(in job: inout Job, deadline: Date?, control: @escaping () -> RunControl) throws {
+    private static func compareSelectedFolders(in job: inout Job, deadline: Date?, sleep: SleepAssertion? = nil, control: @escaping () -> RunControl) throws {
         job.report.uploadComparisonComplete = false
         for index in job.report.pairs.indices {
             job.report.pairs[index].remainingBytes = 0
@@ -452,6 +452,7 @@ public enum RunStore {
                                                  file: { pending.add($0, size: $1) }) { tally, observation in
                     job.report.pairs[index].remainingBytes = tally.bytes
                     job.report.pairs[index].remainingFiles = tally.files
+                    sleep?.setPaused(observation.paused)
                     job.report.state = observation.paused ? .paused : .running
                     job.report.pairs[index].state = job.report.state
                     recordGoogleLimit(observation.googleDriveLimit, in: &job.report)
@@ -535,7 +536,8 @@ public enum RunStore {
             }
         }
 
-        try compareSelectedFolders(in: &job, deadline: deadline, control: control)
+        try compareSelectedFolders(in: &job, deadline: deadline, sleep: sleep, control: control)
+        sleep.setPaused(false)
         var lastSave = Date.distantPast
         for (index, pair) in job.profile.pairs.enumerated() {
             guard job.report.uploadComparisonComplete == true else { break }
@@ -574,6 +576,7 @@ public enum RunStore {
                                              }
                                          }) { progress in
                     latestProgress = progress
+                    sleep.setPaused(progress.paused)
                     job.report.pairs[index].recordTransferProgress(progress, after: uploadedBeforeAttempt, planned: planned)
                     let state: RunState = progress.paused ? .paused : .running
                     let stateChanged = job.report.state != state

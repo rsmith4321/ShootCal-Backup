@@ -18,19 +18,44 @@ enum Power {
 }
 
 /// Keeps the Mac from idle-sleeping while a backup runs.
-final class SleepAssertion {
+final class SleepAssertion: @unchecked Sendable {
+    private let enabled: Bool
     private var id: IOPMAssertionID = 0
     private var active = false
+    private let lock = NSLock()
 
     init(_ enabled: Bool) {
+        self.enabled = enabled
+        if enabled { acquireLocked() }
+    }
+
+    func setPaused(_ paused: Bool) {
         guard enabled else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if paused {
+            releaseLocked()
+        } else {
+            acquireLocked()
+        }
+    }
+
+    private func acquireLocked() {
+        guard !active else { return }
         active = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                                              IOPMAssertionLevel(kIOPMAssertionLevelOn),
                                              "ShootCal Backup is backing up to Google Drive" as CFString, &id) == kIOReturnSuccess
     }
 
+    private func releaseLocked() {
+        guard active else { return }
+        IOPMAssertionRelease(id)
+        id = 0
+        active = false
+    }
+
     deinit {
-        if active { IOPMAssertionRelease(id) }
+        releaseLocked()
     }
 }
 

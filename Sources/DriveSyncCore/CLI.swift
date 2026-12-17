@@ -66,7 +66,27 @@ public enum CLI {
             case "__engine-watch":
                 return Spawn.watchEngine(args)
             case "run":
-                guard let name = option("--profile") else { fputs(usage + "\n", stderr); return 2 }
+                var name: String?
+                var remaining = args[...]
+                while let token = remaining.popFirst() {
+                    if token == "--json" {
+                        continue
+                    } else if token == "--profile" {
+                        guard name == nil, let next = remaining.popFirst(), !next.isEmpty, !next.hasPrefix("--") else {
+                            fputs(usage + "\n", stderr); return 2
+                        }
+                        name = next
+                    } else if token.hasPrefix("--profile=") {
+                        let val = String(token.dropFirst("--profile=".count))
+                        guard name == nil, !val.isEmpty else {
+                            fputs(usage + "\n", stderr); return 2
+                        }
+                        name = val
+                    } else {
+                        fputs(usage + "\n", stderr); return 2
+                    }
+                }
+                guard let name else { fputs(usage + "\n", stderr); return 2 }
                 let profile = try ProfileStore.find(name)
                 let report = try RunStore.runNow(profile)
                 try printReport(report, json: json)
@@ -223,7 +243,7 @@ public enum CLI {
         let only = values["--only"]?.components(separatedBy: ",") ?? []
         guard !only.contains("") else { return false }
         var profile = (try? ProfileStore.find(name)) ?? Profile(name: name)
-        let pair = FolderPair(source: URL(fileURLWithPath: source).standardizedFileURL.path,
+        let pair = FolderPair(source: URL(fileURLWithPath: source).resolvingSymlinksInPath().path,
                               remote: String(drive[..<colon]), destination: String(drive[drive.index(after: colon)...]),
                               includeSubfolders: only, excludedSubfolders: exclusions, mode: mode,
                               compareByChecksum: checksum)

@@ -242,13 +242,18 @@ struct PairEditor: View {
     }
 
     private func setSource(_ url: URL) {
-        guard pair.source != url.path else { return }
+        let resolved = url.resolvingSymlinksInPath().path
+        let changed = pair.source != resolved
+        // Clear cached volume/inode identity whenever the person explicitly re-chooses a folder,
+        // so a replaced drive or recreated folder at the same path repairs cleanly on Save.
+        pair.sourceIdentity = nil
+        guard changed else { return }
         let suggested = suggestedDestination(for: pair.source)
-        pair.source = url.path
+        pair.source = resolved
         // Fill in a new folder's Drive folder unless the person typed their own. An existing
         // folder keeps its Drive folder: changing it would start a second copy on Drive.
         if pair.destination.isEmpty || (isNew && pair.destination == suggested) {
-            pair.destination = suggestedDestination(for: url.path)
+            pair.destination = suggestedDestination(for: resolved)
         }
     }
 
