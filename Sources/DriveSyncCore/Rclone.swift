@@ -35,14 +35,32 @@ enum Rclone {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            try? out.fileHandleForReading.close()
+            try? out.fileHandleForWriting.close()
+            try? err.fileHandleForReading.close()
+            try? err.fileHandleForWriting.close()
+            throw error
+        }
+        try? out.fileHandleForWriting.close()
+        try? err.fileHandleForWriting.close()
+        Spawn.endWithApp(process)
         let group = DispatchGroup()
         var outData = Data(), errData = Data()
         group.enter()
-        DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        DispatchQueue.global().async {
+            outData = out.fileHandleForReading.readDataToEndOfFile()
+            try? out.fileHandleForReading.close()
+            group.leave()
+        }
         group.enter()
-        DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        try process.run()
-        Spawn.endWithApp(process)
+        DispatchQueue.global().async {
+            errData = err.fileHandleForReading.readDataToEndOfFile()
+            try? err.fileHandleForReading.close()
+            group.leave()
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning {
             if Date() > deadline || Task.isCancelled {

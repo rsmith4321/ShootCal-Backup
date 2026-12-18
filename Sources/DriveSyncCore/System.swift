@@ -267,12 +267,13 @@ public enum PathScalars {
         return false
     }
 
-    /// True when `child` begins with `parent` followed immediately by an ASCII `/` byte (`0x2F`) and at least one more byte.
+    /// True when `child` is strictly inside `parent` across scalar `/` boundaries and canonical Unicode segment equality.
     public static func isStrictDescendant(_ child: String, of parent: String) -> Bool {
         guard !parent.isEmpty else { return false }
-        let p = Array(parent.utf8)
-        let c = Array(child.utf8)
-        return c.count > p.count + 1 && c[0..<p.count].elementsEqual(p) && c[p.count] == 0x2F
+        let p = split(parent, omittingEmptySubsequences: false)
+        let c = split(child, omittingEmptySubsequences: false)
+        guard c.count > p.count, zip(p, c).allSatisfy(==) else { return false }
+        return c[p.count...].contains { !$0.isEmpty }
     }
 
     public static func dropDirectoryPrefix(_ directory: String, from path: String) -> String? {

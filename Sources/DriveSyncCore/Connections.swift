@@ -306,8 +306,12 @@ public enum Connections {
     // MARK: Browsing
 
     public static func folders(_ name: String, path: String) async throws -> [DriveFolder] {
-        if !path.isEmpty, !path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) {
-            throw fail("That isn't a valid Drive folder.")
+        if !path.isEmpty {
+            let valid = !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+                && PathScalars.split(path, omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+            if !valid {
+                throw fail("That isn't a valid Drive folder.")
+            }
         }
         let env = try environment(for: name)
         let result = try Rclone.capture(["--config", Rclone.emptyConfig, "lsjson", "--use-json-log", "--dirs-only", "--no-modtime", "--no-mimetype",

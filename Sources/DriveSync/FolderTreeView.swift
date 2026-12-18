@@ -479,12 +479,12 @@ struct FolderTreeView: View {
             let rows = inventory?.rows[pair.id] ?? [:]
             var children: [String: [String]] = [:]
             for path in rows.keys where !path.isEmpty {
-                let parent = path.range(of: "/", options: .backwards).map { String(path[..<$0.lowerBound]) } ?? ""
+                let parent = PathScalars.parent(of: path)
                 children[parent, default: []].append(path)
             }
             func build(_ path: String, name: String) -> FolderNode {
                 let kids = (children[path] ?? []).map { child in
-                    build(child, name: child.range(of: "/", options: .backwards).map { String(child[$0.upperBound...]) } ?? child)
+                    build(child, name: PathScalars.lastComponent(of: child) ?? child)
                 }
                 return FolderNode(pairID: pair.id, path: path, name: name, macBytes: rows[path]?.localBytes ?? 0,
                                   children: kids.isEmpty ? nil : kids.sorted(using: sortOrder))

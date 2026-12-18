@@ -207,9 +207,17 @@ public enum FolderInventory {
         process.standardError = FileHandle.nullDevice
         let pipe = Pipe()
         process.standardOutput = pipe
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+            throw error
+        }
+        try? pipe.fileHandleForWriting.close()
         Spawn.endWithApp(process)
         defer {
+            try? pipe.fileHandleForReading.close()
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
         }

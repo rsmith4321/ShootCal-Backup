@@ -286,7 +286,10 @@ struct PairEditor: View {
     }
 
     private func save() {
-        pair.filters = filtersText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        pair.filters = filtersText.unicodeScalars
+            .split(whereSeparator: CharacterSet.newlines.contains)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
         var copy = profile
         if let index = copy.pairs.firstIndex(where: { $0.id == pair.id }) {
             copy.pairs[index] = pair

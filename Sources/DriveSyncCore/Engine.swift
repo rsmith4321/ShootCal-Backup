@@ -286,18 +286,19 @@ public enum Engine {
         var pending = Data()
         func handleLine(_ data: Data) throws {
             guard !data.isEmpty else { return }
-            guard let line = String(data: data, encoding: .utf8), line.count > 2,
-                  line[line.index(after: line.startIndex)] == " " else {
+            let s0 = data.startIndex
+            guard data.count > 2, data[data.index(after: s0)] == 0x20,
+                  let path = String(data: data[data.index(s0, offsetBy: 2)...], encoding: .utf8),
+                  !path.isEmpty else {
                 throw fail("Compare found a file name it can't read (it may contain a line break).")
             }
-            let path = String(line.dropFirst(2))
             let status: ItemStatus
-            switch line.first {
-            case "+": status = .new
-            case "*": status = .changed
-            case "=": status = newerOnDrive.contains(path) ? .newerOnDrive : .same
-            case "-": status = .onlyOnDrive
-            case "!": throw fail("rclone couldn't compare one or more files. Try Compare again.")
+            switch data[s0] {
+            case UInt8(ascii: "+"): status = .new
+            case UInt8(ascii: "*"): status = .changed
+            case UInt8(ascii: "="): status = newerOnDrive.contains(path) ? .newerOnDrive : .same
+            case UInt8(ascii: "-"): status = .onlyOnDrive
+            case UInt8(ascii: "!"): throw fail("rclone couldn't compare one or more files. Try Compare again.")
             default: throw fail("Compare found an entry it doesn't understand.")
             }
             guard !isExcluded(path, by: excludedFolders) else { return }
@@ -526,16 +527,99 @@ private final class SubfolderScope {
         var children: [Unicode.Scalar: Int] = [:]
     }
 
-    private struct NodeSummary {
-        let exitChoices: [String]
-        let targets: [(prefix: String, target: Int)]
-        var uniqueTargetCount: Int { Set(targets.map(\.target)).count }
-        var exitOnlyPattern: String { "(?:\(exitChoices.joined(separator: "|")))?" }
+    private struct CondensedNode {
+        var active: Bool = true
+        var accepting: Bool
+        var exitChoices: [String]
+        var edgesOrder: [Int] = []
+        var edges: [Int: [String]] = [:]
+
+        /// Splits an edge prefix (a concatenation of `\x{...}` literals and balanced `(?:...)` groups)
+        /// into atomic regex tokens so common prefixes/suffixes factor without splitting a group or escape.
+        private static func atoms(_ expr: String) -> [String] {
+            var result: [String] = []
+            let bytes = Array(expr.utf8)
+            var i = 0
+            while i < bytes.count {
+                if bytes[i] == UInt8(ascii: "\\") {
+                    var j = i + 1
+                    while j < bytes.count && bytes[j] != UInt8(ascii: "}") { j += 1 }
+                    if j < bytes.count { j += 1 }
+                    result.append(String(decoding: bytes[i..<j], as: UTF8.self))
+                    i = j
+                } else if bytes[i] == UInt8(ascii: "(") {
+                    var depth = 0
+                    var j = i
+                    while j < bytes.count {
+                        if bytes[j] == UInt8(ascii: "(") { depth += 1 }
+                        else if bytes[j] == UInt8(ascii: ")") {
+                            depth -= 1
+                            if depth == 0 {
+                                j += 1
+                                if j < bytes.count && bytes[j] == UInt8(ascii: "?") { j += 1 }
+                                break
+                            }
+                        }
+                        j += 1
+                    }
+                    result.append(String(decoding: bytes[i..<j], as: UTF8.self))
+                    i = j
+                } else {
+                    result.append(String(decoding: [bytes[i]], as: UTF8.self))
+                    i += 1
+                }
+            }
+            return result
+        }
+
+        static func combine(_ prefixes: [String]) -> String {
+            var unique: [String] = []
+            var seen = Set<String>()
+            for p in prefixes where seen.insert(p).inserted { unique.append(p) }
+            guard unique.count > 1 else { return unique.first ?? "" }
+            let tokenized = unique.map(atoms)
+            let minLen = tokenized.map(\.count).min() ?? 0
+            var pre = 0
+            while pre < minLen {
+                let tok = tokenized[0][pre]
+                if tokenized.allSatisfy({ $0[pre] == tok }) { pre += 1 } else { break }
+            }
+            var suf = 0
+            while suf < (minLen - pre) {
+                let tok = tokenized[0][tokenized[0].count - 1 - suf]
+                if tokenized.allSatisfy({ $0[$0.count - 1 - suf] == tok }) { suf += 1 } else { break }
+            }
+            if pre == 0 && suf == 0 {
+                return "(?:\(unique.joined(separator: "|")))"
+            }
+            let prefixPart = tokenized[0][0..<pre].joined()
+            let suffixPart = suf > 0 ? tokenized[0][(tokenized[0].count - suf)...].joined() : ""
+            var hasEmpty = false
+            var nonEmptyMiddles: [String] = []
+            var seenMid = Set<String>()
+            for seq in tokenized {
+                let mid = seq[pre..<(seq.count - suf)].joined()
+                if mid.isEmpty {
+                    hasEmpty = true
+                } else if seenMid.insert(mid).inserted {
+                    nonEmptyMiddles.append(mid)
+                }
+            }
+            let middlePart: String
+            if nonEmptyMiddles.isEmpty {
+                middlePart = ""
+            } else if nonEmptyMiddles.count == 1 {
+                let single = nonEmptyMiddles[0]
+                middlePart = hasEmpty ? "(?:\(single))?" : single
+            } else {
+                let joined = nonEmptyMiddles.joined(separator: "|")
+                middlePart = hasEmpty ? "(?:\(joined))?" : "(?:\(joined))"
+            }
+            return "\(prefixPart)\(middlePart)\(suffixPart)"
+        }
     }
 
-    private let dfa: [DFANode]
-    private let inDegree: [Int]
-    private var summaryMemo: [Int: NodeSummary] = [:]
+    private let nodes: [CondensedNode]
     private var outsideMemo: [Int: String] = [:]
 
     init(names: [String]) {
@@ -572,7 +656,7 @@ private final class SubfolderScope {
         }
 
         let startSubset: Set<Int> = [0]
-        var nodes: [DFANode] = [DFANode(accepting: !nfaAccepting.isDisjoint(with: startSubset))]
+        var dfa: [DFANode] = [DFANode(accepting: !nfaAccepting.isDisjoint(with: startSubset))]
         var subsetToID: [Set<Int>: Int] = [startSubset: 0]
         var queue: [Set<Int>] = [startSubset]
         var head = 0
@@ -592,79 +676,136 @@ private final class SubfolderScope {
                 if let existing = subsetToID[nextSubset] {
                     childID = existing
                 } else {
-                    childID = nodes.count
+                    childID = dfa.count
                     subsetToID[nextSubset] = childID
-                    nodes.append(DFANode(accepting: !nfaAccepting.isDisjoint(with: nextSubset)))
+                    dfa.append(DFANode(accepting: !nfaAccepting.isDisjoint(with: nextSubset)))
                     queue.append(nextSubset)
                 }
-                nodes[nodeID].children[scalar] = childID
+                dfa[nodeID].children[scalar] = childID
             }
         }
 
-        var degrees = [Int](repeating: 0, count: nodes.count)
-        for node in nodes {
-            for childID in node.children.values {
-                degrees[childID] += 1
+        var dag: [CondensedNode] = []
+        dag.reserveCapacity(dfa.count)
+        var inDegree = [Int](repeating: 0, count: dfa.count)
+        for dNode in dfa {
+            let scalars = dNode.children.keys.sorted()
+            let forbidden = scalars.map(Self.literal).joined()
+            var cNode = CondensedNode(accepting: dNode.accepting, exitChoices: ["[^/\(forbidden)][^/]*" ])
+            for scalar in scalars {
+                let childID = dNode.children[scalar]!
+                let lit = Self.literal(scalar)
+                if cNode.edges[childID] == nil {
+                    cNode.edgesOrder.append(childID)
+                    inDegree[childID] += 1
+                }
+                cNode.edges[childID, default: []].append(lit)
+            }
+            dag.append(cNode)
+        }
+
+        func contract(_ v: Int, into u: Int, flat: Bool) {
+            guard let prefixes = dag[u].edges.removeValue(forKey: v) else { return }
+            dag[u].edgesOrder.removeAll { $0 == v }
+            inDegree[v] = 0
+            let pref = CondensedNode.combine(prefixes)
+            let vNode = dag[v]
+            if flat {
+                if !vNode.accepting {
+                    dag[u].exitChoices.append(pref)
+                }
+                for ex in vNode.exitChoices {
+                    dag[u].exitChoices.append("\(pref)\(ex)")
+                }
+            } else {
+                let joinedExits = vNode.exitChoices.joined(separator: "|")
+                let suffix = vNode.accepting ? "(?:\(joinedExits))" : "(?:\(joinedExits))?"
+                dag[u].exitChoices.append("\(pref)\(suffix)")
+            }
+            for w in vNode.edgesOrder {
+                let subPref = CondensedNode.combine(vNode.edges[w]!)
+                if dag[u].edges[w] != nil {
+                    // v -> w disappears because u already had an edge to w.
+                    inDegree[w] -= 1
+                } else {
+                    dag[u].edgesOrder.append(w)
+                }
+                dag[u].edges[w, default: []].append("\(pref)\(subPref)")
+            }
+            dag[v].active = false
+            dag[v].edges.removeAll()
+            dag[v].edgesOrder.removeAll()
+        }
+
+        // Phase 1: Collapse reconvergent Unicode/Hangul spelling diamonds (including accepting
+        // intermediate states and multi-branch decomposes) so downstream subgraphs have inDegree 1.
+        var changed = true
+        while changed {
+            changed = false
+            var reachableMemo: [Int: Set<Int>] = [:]
+            func reachable(_ id: Int) -> Set<Int> {
+                if let cached = reachableMemo[id] { return cached }
+                var set: Set<Int> = [id]
+                for w in dag[id].edgesOrder {
+                    set.formUnion(reachable(w))
+                }
+                reachableMemo[id] = set
+                return set
+            }
+
+            for u in 0..<dag.count where dag[u].active && dag[u].edgesOrder.count > 1 {
+                for v in dag[u].edgesOrder where v != 0 && inDegree[v] == 1 {
+                    let pref = CondensedNode.combine(dag[u].edges[v]!)
+                    guard pref.utf8.count <= 8_192 else { continue }
+                    let vReach = reachable(v)
+                    var otherReach = Set<Int>()
+                    for other in dag[u].edgesOrder where other != v {
+                        otherReach.formUnion(reachable(other))
+                    }
+                    if !vReach.isDisjoint(with: otherReach) {
+                        contract(v, into: u, flat: false)
+                        changed = true
+                        break
+                    }
+                }
+                if changed { break }
             }
         }
-        self.dfa = nodes
-        self.inDegree = degrees
+
+        // Phase 2: Flatten linear single-target chains into bounded 15-step chunks so long folder
+        // names (300-1000+ chars) compile well inside Go RE2's maxHeight = 1000 AST depth limit
+        // while keeping total expression byte length O(sum |name|).
+        var progress = true
+        while progress {
+            progress = false
+            for u in 0..<dag.count where dag[u].active && dag[u].edgesOrder.count == 1 {
+                let v = dag[u].edgesOrder[0]
+                guard v != 0, inDegree[v] == 1 else { continue }
+                let pref = CondensedNode.combine(dag[u].edges[v]!)
+                let addedChoices = dag[v].exitChoices.count + (dag[v].accepting ? 0 : 1)
+                guard pref.utf8.count <= 96, dag[u].exitChoices.count + addedChoices <= 16 else { continue }
+                contract(v, into: u, flat: true)
+                progress = true
+            }
+        }
+
+        self.nodes = dag
     }
 
     private static func literal(_ scalar: Unicode.Scalar) -> String {
         "\\x{\(String(scalar.value, radix: 16))}"
     }
 
-    private func summary(of id: Int) -> NodeSummary {
-        if let cached = summaryMemo[id] { return cached }
-        let node = dfa[id]
-        let scalars = node.children.keys.sorted()
-        let forbidden = scalars.map(Self.literal).joined()
-        var exitChoices = ["[^/\(forbidden)][^/]*"]
-        var targets: [(prefix: String, target: Int)] = []
-
-        for scalar in scalars {
-            guard let childID = node.children[scalar] else { continue }
-            let lit = Self.literal(scalar)
-            if inDegree[childID] == 1 && !dfa[childID].accepting {
-                let sub = summary(of: childID)
-                if sub.uniqueTargetCount <= 1 {
-                    exitChoices.append("\(lit)\(sub.exitOnlyPattern)")
-                    if !sub.targets.isEmpty {
-                        let targetID = sub.targets[0].target
-                        let combined = sub.targets.count == 1
-                            ? sub.targets[0].prefix
-                            : "(?:\(sub.targets.map(\.prefix).joined(separator: "|")))"
-                        targets.append((prefix: "\(lit)\(combined)", target: targetID))
-                    }
-                    continue
-                }
-            }
-            targets.append((prefix: lit, target: childID))
-        }
-
-        let built = NodeSummary(exitChoices: exitChoices, targets: targets)
-        summaryMemo[id] = built
-        return built
-    }
-
     private func outside(of id: Int) -> String {
         if let cached = outsideMemo[id] { return cached }
-        let s = summary(of: id)
-        var choices = s.exitChoices
-        var groupedOrder: [Int] = []
-        var groupedPrefixes: [Int: [String]] = [:]
-        for item in s.targets {
-            if groupedPrefixes[item.target] == nil { groupedOrder.append(item.target) }
-            groupedPrefixes[item.target, default: []].append(item.prefix)
-        }
-        for targetID in groupedOrder {
-            let prefixes = groupedPrefixes[targetID]!
-            let prefixExpr = prefixes.count == 1 ? prefixes[0] : "(?:\(prefixes.joined(separator: "|")))"
+        let node = nodes[id]
+        var choices = node.exitChoices
+        for targetID in node.edgesOrder {
+            let prefixExpr = CondensedNode.combine(node.edges[targetID]!)
             choices.append("\(prefixExpr)\(outside(of: targetID))")
         }
         let expression = "(?:\(choices.joined(separator: "|")))"
-        let result = dfa[id].accepting ? expression : expression + "?"
+        let result = node.accepting ? expression : expression + "?"
         outsideMemo[id] = result
         return result
     }

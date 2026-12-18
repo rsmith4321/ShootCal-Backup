@@ -218,4 +218,59 @@ extension EngineTests {
         )
         #expect(cancelled.cancelled)
     }
+
+    @Test func pass4ReconvergentDiamondsLongNamesAndRootCombiningMarkCompare() throws {
+        let (profile, basePair) = try makePair()
+
+        // 1. Reconvergent accented sibling diamond, accepting-prefix diamond, Hangul Jamo diamond,
+        //    and 340-character folder name must all compile in linear size AND pass real rclone RE2!
+        let siblingDiamond = (0..<16).map { String(repeating: "é", count: $0) + "e_\($0)" }
+            + [String(repeating: "é", count: 16) + "_main"]
+        let acceptingDiamond = (0..<16).map { String(repeating: "é", count: $0) + "e" }
+            + [String(repeating: "é", count: 16)]
+        let hangulDiamond = (0..<12).flatMap { i in
+            [String(repeating: "하", count: i) + "한_\(i)",
+             String(repeating: "하", count: i) + "하e_\(i)"]
+        } + [String(repeating: "하", count: 12) + "하é_end"]
+        let veryLongFolder = String(repeating: "a", count: 240) // APFS single component <= 255 bytes
+
+        for folders in [siblingDiamond, acceptingDiamond, hangulDiamond] {
+            var p = basePair
+            p.includeSubfolders = folders
+            p.filters = ["+ *.jpg"]
+            let outside = try #require(Engine.filterRules(for: p).first { $0.hasPrefix("- /{{") && $0.hasSuffix("}}/**") })
+            #expect(outside.utf8.count < 65_536)
+            let check = try Rclone.capture(
+                ["--config", Rclone.emptyConfig, "lsf", "--filter", outside, source.path],
+                timeout: 15
+            )
+            #expect(check.status == 0)
+        }
+
+        // Also test 350-char synthetic name directly through Engine.filterRules + rclone lsf --filter
+        var deepPair = basePair
+        deepPair.includeSubfolders = [String(repeating: "a", count: 350)]
+        deepPair.filters = ["+ *.jpg"]
+        let deepRule = try #require(Engine.filterRules(for: deepPair).first { $0.hasPrefix("- /{{") && $0.hasSuffix("}}/**") })
+        #expect(deepRule.utf8.count < 32_768)
+        let rcloneCheck = try Rclone.capture(
+            ["--config", Rclone.emptyConfig, "lsf", "--filter", deepRule, source.path],
+            timeout: 15
+        )
+        #expect(rcloneCheck.status == 0)
+
+        // 2. Root-level file starting with a Unicode combining mark succeeds in Engine.compare
+        try write("combining root file", "\u{0301}root.txt", in: source)
+        try write("long folder file", "\(veryLongFolder)/inside.txt", in: source)
+        let fullPreview = try Engine.compare(basePair, profile: profile, mode: .update)
+        #expect(fullPreview.tallies.upload.files >= 2)
+
+        // 3. Canonical Unicode equivalence in PathScalars.isStrictDescendant
+        #expect(PathScalars.isStrictDescendant("Cafe\u{0301}/Raw", of: "Café"))
+        #expect(PathScalars.isStrictDescendant("Café/Raw", of: "Cafe\u{0301}"))
+        #expect(PathScalars.isStrictDescendant("Shoots/\u{0301}Notes", of: "Shoots"))
+        #expect(!PathScalars.isStrictDescendant("Backups/Cafe\u{0301}", of: "Backups/Cafe"))
+        #expect(!PathScalars.isStrictDescendant("/Volumes/", of: "/Volumes"))
+        #expect(PathScalars.isStrictDescendant("/Volumes/SSD", of: "/Volumes"))
+    }
 }

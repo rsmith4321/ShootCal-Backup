@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9
+
+- Reconvergent accented, Korean Hangul Jamo, and accepting-prefix subfolder selections now collapse to linear-size filters, and very long folder names (300+ characters) chunk cleanly within rclone's regex depth limit.
+- Compare and Mirror now accept root-level files and folders whose names begin with a Unicode combining mark.
+- Mixed NFC and NFD folder hierarchies stay consistent across subfolder inclusion/exclusion checkboxes, byte-size totals, and tree parent resolution.
+- `shootcal-backup` command-line flags (`--drive`, `--only`, `--profile=`, `--exclude-folder=`), Drive folder browsing path checks, and Extra Filters line pasting handle combining marks and Windows CRLF line breaks cleanly, and short engine captures close pipe descriptors before starting background readers.
+
 ## 0.4.8
 
 - Picked subfolders now compile into a compact character-factored filter graph, matching mixed NFC and NFD spellings of any length (including long Korean and accented folder names and overlapping prefixes) without filter blowup.

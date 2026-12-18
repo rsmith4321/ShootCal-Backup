@@ -76,8 +76,8 @@ public enum CLI {
                             fputs(usage + "\n", stderr); return 2
                         }
                         name = next
-                    } else if token.hasPrefix("--profile=") {
-                        let val = String(token.dropFirst("--profile=".count))
+                    } else if PathScalars.startsWithBytes(token, "--profile=") {
+                        let val = String(decoding: token.utf8.dropFirst("--profile=".utf8.count), as: UTF8.self)
                         guard name == nil, !val.isEmpty else {
                             fputs(usage + "\n", stderr); return 2
                         }
@@ -213,8 +213,8 @@ public enum CLI {
         var checksum = false
         var remaining = arguments[...]
         while let argument = remaining.popFirst() {
-            let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let key = parts.first.map(String.init) else { return false }
+            let parts = argument.unicodeScalars.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let key = parts.first else { return false }
             switch key {
             case "--mirror", "--checksum", "--json":
                 guard parts.count == 1 else { return false }
@@ -239,12 +239,13 @@ public enum CLI {
             }
         }
         guard let name = values["--profile"], let source = values["--source"], let drive = values["--drive"],
-              let colon = drive.firstIndex(of: ":") else { return false }
-        let only = values["--only"]?.components(separatedBy: ",") ?? []
+              let colon = drive.unicodeScalars.firstIndex(of: ":") else { return false }
+        let only = values["--only"]?.unicodeScalars.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
         guard !only.contains("") else { return false }
         var profile = (try? ProfileStore.find(name)) ?? Profile(name: name)
+        let afterColon = drive.unicodeScalars.index(after: colon)
         let pair = FolderPair(source: URL(fileURLWithPath: source).resolvingSymlinksInPath().path,
-                              remote: String(drive[..<colon]), destination: String(drive[drive.index(after: colon)...]),
+                              remote: String(drive.unicodeScalars[..<colon]), destination: String(drive.unicodeScalars[afterColon...]),
                               includeSubfolders: only, excludedSubfolders: exclusions, mode: mode,
                               compareByChecksum: checksum)
         profile.pairs.append(pair)
