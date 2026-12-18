@@ -273,4 +273,23 @@ extension EngineTests {
         #expect(!PathScalars.isStrictDescendant("/Volumes/", of: "/Volumes"))
         #expect(PathScalars.isStrictDescendant("/Volumes/SSD", of: "/Volumes"))
     }
+
+    @Test func pass5PathScalarsHandlesFilesystemRootTrailingSlashesAndEmptyParent() {
+        #expect(PathScalars.isStrictDescendant("/Users/ryan/Photos", of: "/"))
+        #expect(PathScalars.isStrictDescendant("/\u{0301}Notes", of: "/"))
+        #expect(!PathScalars.isStrictDescendant("/", of: "/"))
+        #expect(!PathScalars.isStrictDescendant("Photos", of: "/"))
+        #expect(PathScalars.isStrictDescendant("/Users/ryan/Photos/2026", of: "/Users/ryan/Photos/"))
+        #expect(!PathScalars.isStrictDescendant("/Users/ryan/Photos/", of: "/Users/ryan/Photos"))
+
+        #expect(PathScalars.isCaseInsensitiveDescendant("/Users/ryan/Photos", of: "/"))
+        #expect(PathScalars.pathsOverlapCaseInsensitive("/", "/Users/ryan/Photos"))
+        #expect(PathScalars.pathsOverlapCaseInsensitive("/Users/ryan/Photos/", "/users/ryan/photos/2026"))
+        #expect(PathScalars.isCaseInsensitiveSame("/Users/ryan/Photos/", "/users/ryan/photos"))
+        #expect(PathScalars.isCaseInsensitiveSame("/", "///"))
+        #expect(!PathScalars.isCaseInsensitiveDescendant("/Photos", of: ""))
+        #expect(!PathScalars.pathsOverlapCaseInsensitive("", "/Photos"))
+        #expect(!PathScalars.isCaseInsensitiveSame("", "/"))
+        #expect(PathScalars.isCaseInsensitiveSame("", ""))
+    }
 }

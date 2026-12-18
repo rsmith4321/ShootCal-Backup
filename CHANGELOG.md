@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.10
+
+- Overlap and descendant path checks now handle the filesystem root (`/`), trailing slashes, and empty parent paths consistently when validating local folder pairs and destination aliases.
+
 ## 0.4.9
 
 - Reconvergent accented, Korean Hangul Jamo, and accepting-prefix subfolder selections now collapse to linear-size filters, and very long folder names (300+ characters) chunk cleanly within rclone's regex depth limit.

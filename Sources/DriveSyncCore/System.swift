@@ -267,13 +267,16 @@ public enum PathScalars {
         return false
     }
 
+    private static func normalizedSegments(_ path: String) -> (rooted: Bool, segments: [String])? {
+        guard !path.isEmpty else { return nil }
+        return (rooted: path.unicodeScalars.first == "/", segments: split(path, omittingEmptySubsequences: true))
+    }
+
     /// True when `child` is strictly inside `parent` across scalar `/` boundaries and canonical Unicode segment equality.
     public static func isStrictDescendant(_ child: String, of parent: String) -> Bool {
-        guard !parent.isEmpty else { return false }
-        let p = split(parent, omittingEmptySubsequences: false)
-        let c = split(child, omittingEmptySubsequences: false)
-        guard c.count > p.count, zip(p, c).allSatisfy(==) else { return false }
-        return c[p.count...].contains { !$0.isEmpty }
+        guard let p = normalizedSegments(parent), let c = normalizedSegments(child),
+              p.rooted == c.rooted, c.segments.count > p.segments.count else { return false }
+        return zip(p.segments, c.segments).allSatisfy(==)
     }
 
     public static func dropDirectoryPrefix(_ directory: String, from path: String) -> String? {
@@ -286,17 +289,20 @@ public enum PathScalars {
     }
 
     public static func isCaseInsensitiveSame(_ first: String, _ second: String) -> Bool {
-        let left = split(first, omittingEmptySubsequences: false)
-        let right = split(second, omittingEmptySubsequences: false)
-        guard left.count == right.count else { return false }
-        return zip(left, right).allSatisfy { $0.compare($1, options: [.caseInsensitive]) == .orderedSame }
+        if first.isEmpty || second.isEmpty { return first.isEmpty && second.isEmpty }
+        guard let left = normalizedSegments(first), let right = normalizedSegments(second),
+              left.rooted == right.rooted, left.segments.count == right.segments.count else { return false }
+        return zip(left.segments, right.segments).allSatisfy {
+            $0.compare($1, options: [.caseInsensitive]) == .orderedSame
+        }
     }
 
     public static func isCaseInsensitiveDescendant(_ child: String, of parent: String) -> Bool {
-        let c = split(child, omittingEmptySubsequences: false)
-        let p = split(parent, omittingEmptySubsequences: false)
-        guard c.count > p.count else { return false }
-        return zip(p, c).allSatisfy { $0.compare($1, options: [.caseInsensitive]) == .orderedSame }
+        guard let p = normalizedSegments(parent), let c = normalizedSegments(child),
+              p.rooted == c.rooted, c.segments.count > p.segments.count else { return false }
+        return zip(p.segments, c.segments).allSatisfy {
+            $0.compare($1, options: [.caseInsensitive]) == .orderedSame
+        }
     }
 
     public static func pathsOverlapCaseInsensitive(_ first: String, _ second: String) -> Bool {
