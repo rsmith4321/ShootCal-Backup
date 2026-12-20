@@ -1,3 +1,4 @@
+import AppKit
 import DriveSyncCore
 import Foundation
 import Observation
@@ -68,16 +69,26 @@ final class AppModel {
     var alert: String?
     var confirmDelete: Profile?
     var pendingPairSave: PairSettingsSaveWarning?
+    var agentState: Scheduler.AgentState = .on
+    var keepMenuBarRunning: Bool = false
 
     private var comparisonDestination: ComparisonDestination?
     @ObservationIgnored private var compareCancels: [UUID: CancelBox] = [:]
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
 
     init() {
+        keepMenuBarRunning = AppSettingsStore.load().keepMenuBarRunning
         reload()
+        agentState = Scheduler.reconcileAgent()
         refreshStatus()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshStatus() }
+        }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAgentState() }
         }
         if Bundle.main.bundleURL.pathExtension == "app" {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -86,6 +97,36 @@ final class AppModel {
 
     deinit {
         timer?.invalidate()
+        if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
+    }
+
+    func refreshAgentState() {
+        keepMenuBarRunning = AppSettingsStore.load().keepMenuBarRunning
+        agentState = Scheduler.agentState
+    }
+
+    func setKeepMenuBarRunning(_ on: Bool) {
+        var settings = AppSettingsStore.load()
+        settings.keepMenuBarRunning = on
+        do {
+            let saved = try AppSettingsStore.save(settings)
+            keepMenuBarRunning = saved.keepMenuBarRunning
+            agentState = Scheduler.agentState
+        } catch {
+            keepMenuBarRunning = AppSettingsStore.load().keepMenuBarRunning
+            agentState = Scheduler.agentState
+            alert = error.localizedDescription
+        }
+    }
+
+    func enableBackgroundAgent() {
+        do {
+            try Scheduler.enableAgent()
+            agentState = Scheduler.agentState
+        } catch {
+            agentState = Scheduler.agentState
+            alert = error.localizedDescription
+        }
     }
 
     func reload() {
@@ -207,6 +248,7 @@ final class AppModel {
         do {
             let saved = try ProfileStore.save(profile)
             reload()
+            refreshAgentState()
             refreshStatus()
             if case .profile = selection {} else { selection = .profile(saved.id) }
             return true
@@ -256,6 +298,7 @@ final class AppModel {
         do {
             try ProfileStore.delete(profile.id)
             reload()
+            refreshAgentState()
         } catch {
             alert = error.localizedDescription
         }

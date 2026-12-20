@@ -21,12 +21,16 @@ struct MenuBarView: View {
             ForEach(scheduled) { profile in
                 Text("\(profile.name): nightly at \(profile.schedule.timeText)")
             }
+            if model.agentState == .needsApproval {
+                Text("Background agent needs approval in Login Items")
+            } else if model.agentState == .off {
+                Text("Background agent is off")
+            }
         }
 
         Divider()
         Button("Open ShootCal Backup") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
+            DesktopInstance.shared.showMainWindow(using: openWindow)
         }
         .keyboardShortcut("o")
         SettingsLink {

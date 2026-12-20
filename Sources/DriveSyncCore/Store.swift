@@ -48,12 +48,50 @@ public enum Paths {
         throw fail("The bundled rclone engine is missing. Reinstall ShootCal Backup.")
     }
 
+    public static var appBundleURL: URL? {
+        let macOS = executable.deletingLastPathComponent()
+        let contents = macOS.deletingLastPathComponent()
+        let bundle = contents.deletingLastPathComponent()
+        guard macOS.lastPathComponent == "MacOS",
+              contents.lastPathComponent == "Contents",
+              bundle.pathExtension == "app" else { return nil }
+        return bundle
+    }
+
     public static var isInstalledApp: Bool {
         let path = executable.path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return PathScalars.containsBytes(path, ".app/Contents/MacOS/")
             && (PathScalars.isStrictDescendant(path, of: "/Applications")
                 || PathScalars.isStrictDescendant(path, of: home + "/Applications"))
+    }
+}
+
+public enum AppSettingsStore {
+    static func url() throws -> URL {
+        try Paths.directory("settings").appendingPathComponent("app.json")
+    }
+
+    public static func load() -> AppSettings {
+        (try? JSON.read(AppSettings.self, at: url())) ?? AppSettings()
+    }
+
+    @discardableResult
+    public static func save(_ settings: AppSettings) throws -> AppSettings {
+        let lock = try FileLock.acquire("profiles.lock")
+        defer { _ = lock }
+        let previous = load()
+        try JSON.write(settings, to: url())
+        do {
+            try Scheduler.syncAgentForSettings(settings)
+        } catch {
+            try? JSON.write(previous, to: url())
+            throw error
+        }
+        if settings.keepMenuBarRunning {
+            DesktopPresence.clearIntentionalQuit()
+        }
+        return settings
     }
 }
 

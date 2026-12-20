@@ -63,7 +63,7 @@ struct ScheduledBackupCard: View {
                     Spacer(minLength: 0)
                 }
 
-                if Scheduler.agentState == .needsApproval {
+                if model.agentState == .needsApproval {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .iconTint(.warning)
@@ -72,6 +72,18 @@ struct ScheduledBackupCard: View {
                         Spacer()
                         Button("Open Login Items") {
                             SMAppService.openSystemSettingsLoginItems()
+                        }
+                        .controlSize(.small)
+                    }
+                } else if model.agentState == .off {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .iconTint(.warning)
+                        Text("The background agent is off, so nightly backups won't run with the app closed.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Enable Background Agent") {
+                            model.enableBackgroundAgent()
                         }
                         .controlSize(.small)
                     }

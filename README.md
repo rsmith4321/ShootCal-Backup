@@ -6,7 +6,7 @@ with the app closed. Uploads use [rclone](https://rclone.org), which ships insid
 
 ## Install
 
-Download **ShootCal-Backup-0.4.10-Apple-Silicon.zip** for an M-series Mac. Open the ZIP, move
+Download **ShootCal-Backup-0.4.11-Apple-Silicon.zip** for an M-series Mac. Open the ZIP, move
 **ShootCal Backup.app** to Applications, and open it. Both ShootCal Backup and its sync engine run natively
 on Apple silicon without Rosetta.
 [ShootCal Backup website](https://backup.shootcal.com/) · [Download ShootCal Backup](https://github.com/rsmith4321/ShootCal-Backup/releases/latest)
@@ -31,7 +31,7 @@ Open **Backups**, then select a backup. **Compare** opens in the same window. Us
   pause on battery or when the Mac is hot. It also runs after a night the Mac slept through.
 - **Google Drive limits** appear in Activity, the menu bar and reports. ShootCal Backup distinguishes short-term request throttling from an upload-limit response. Google documents a 750 GB daily upload and copy limit per Workspace user across My Drive and shared drives. Your next retry is when ShootCal Backup will try again. Google’s error does not supply your account-wide byte count or a reset time. [Google Drive quotas](https://developers.google.com/workspace/drive/api/guides/quotas) Reviewed Mirror jobs ask for a fresh review when the limit clears.
 - **Reports** for every run (kept 90 days): what uploaded, errors in plain words, and what is left.
-- **Menu bar** progress, pause, resume and stop. Opening ShootCal Backup again brings the existing window forward. Closing the window or quitting doesn't stop an upload.
+- **Menu bar** progress, pause, resume and stop. Opening ShootCal Backup again brings the existing window forward. Closing the window or quitting doesn't stop an upload. Turn on **Keep ShootCal Backup in the menu bar** in Settings to let the background agent silently reopen the menu bar icon if the app closes unexpectedly or updates.
 - **Command line** for scripts, e.g. to run after another backup job:
   `shootcal-backup run --profile "Photo Archive"` (install it from Settings), and
   `shootcal-backup mode --profile "Photo Archive" mirror` to switch modes. When adding a pair, repeat `--exclude-folder "relative/path"` for each folder to skip.

@@ -159,6 +159,23 @@ public struct Schedule: Codable, Hashable, Sendable {
     }
 }
 
+public struct AppSettings: Codable, Equatable, Sendable {
+    /// When true, the background launch agent reopens ShootCal Backup in the menu bar
+    /// if the desktop app closes unexpectedly, after an update, or after login.
+    public var keepMenuBarRunning: Bool = false
+
+    public init(keepMenuBarRunning: Bool = false) {
+        self.keepMenuBarRunning = keepMenuBarRunning
+    }
+
+    enum CodingKeys: String, CodingKey { case keepMenuBarRunning }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keepMenuBarRunning = try c.decodeIfPresent(Bool.self, forKey: .keepMenuBarRunning) ?? false
+    }
+}
+
 public struct Profile: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String

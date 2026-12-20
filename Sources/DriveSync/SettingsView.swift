@@ -15,8 +15,37 @@ struct SettingsView: View {
             Section {
                 Toggle("Open ShootCal Backup at login", isOn: $openAtLogin)
                     .onChange(of: openAtLogin) { _, on in setOpenAtLogin(on) }
+                Toggle("Keep ShootCal Backup in the menu bar", isOn: Binding(
+                    get: { model.keepMenuBarRunning },
+                    set: { model.setKeepMenuBarRunning($0) }
+                ))
+                if model.keepMenuBarRunning, model.agentState == .needsApproval {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .iconTint(.warning)
+                        Text("Allow ShootCal Backup in Login Items so the background agent can run.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Open Login Items") {
+                            SMAppService.openSystemSettingsLoginItems()
+                        }
+                        .controlSize(.small)
+                    }
+                } else if model.keepMenuBarRunning, model.agentState == .off {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .iconTint(.warning)
+                        Text("The background agent is off.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Turn On") {
+                            model.enableBackgroundAgent()
+                        }
+                        .controlSize(.small)
+                    }
+                }
             } footer: {
-                Text("Nightly backups run without the app open. This only keeps the menu bar status handy.")
+                Text("Nightly backups run without the app open. Turn on Keep ShootCal Backup in the menu bar to reopen the menu bar icon automatically if the app closes unexpectedly or updates.")
                     .foregroundStyle(.secondary)
             }
 
@@ -60,7 +89,11 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await refreshNotifications() }
+        .task {
+            model.refreshAgentState()
+            openAtLogin = SMAppService.mainApp.status == .enabled
+            await refreshNotifications()
+        }
     }
 
     private func refreshNotifications() async {

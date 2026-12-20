@@ -180,7 +180,7 @@ enum Spawn {
         }
     }
 
-    private static func processStamp(_ pid: pid_t) -> String? {
+    static func processStamp(_ pid: pid_t) -> String? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout.size(ofValue: info))
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != SZOMB else { return nil }
@@ -214,6 +214,170 @@ enum Spawn {
         let status = posix_spawn(&pid, path, &actions, &attr, argv, environ)
         guard status == 0 else { throw fail("ShootCal Backup couldn't start the background upload (error \(status)).") }
         DispatchQueue.global().async { var s: Int32 = 0; waitpid(pid, &s, 0) }
+    }
+}
+
+/// Tracks the running desktop app so the background launch agent can silently reopen
+/// the menu bar icon if the app exits unexpectedly, after an update, or after login,
+/// without fighting an intentional Quit.
+public enum DesktopPresence {
+    struct RunningRecord: Codable, Equatable {
+        var pid: pid_t
+        var stamp: String
+    }
+
+    struct ExecutableIdentity: Codable, Equatable {
+        var path: String
+        var inode: UInt64
+        var mtimeSec: Int64
+        var mtimeNsec: Int64
+        var size: Int64
+    }
+
+    struct QuitRecord: Codable, Equatable {
+        var bootSessionUUID: String?
+        var executable: ExecutableIdentity?
+        var at: Date
+    }
+
+    struct LaunchAttempt: Codable, Equatable {
+        var at: Date
+    }
+
+    static let launchCooldown: TimeInterval = 30
+
+    private static func runtimeDirectory(_ override: URL?) throws -> URL {
+        if let override {
+            try FileManager.default.createDirectory(at: override, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            return override
+        }
+        return try Paths.directory("runtime")
+    }
+
+    static func runningURL(in directory: URL? = nil) throws -> URL {
+        try runtimeDirectory(directory).appendingPathComponent("desktop.json")
+    }
+
+    static func quitURL(in directory: URL? = nil) throws -> URL {
+        try runtimeDirectory(directory).appendingPathComponent("desktop-quit.json")
+    }
+
+    static func launchAttemptURL(in directory: URL? = nil) throws -> URL {
+        try runtimeDirectory(directory).appendingPathComponent("desktop-launch.json")
+    }
+
+    public static func recordRunning(in directory: URL? = nil, pid: pid_t = getpid()) {
+        clearIntentionalQuit(in: directory)
+        if let launch = try? launchAttemptURL(in: directory) { JSON.remove(launch) }
+        guard let stamp = Spawn.processStamp(pid), let url = try? runningURL(in: directory) else { return }
+        try? JSON.write(RunningRecord(pid: pid, stamp: stamp), to: url)
+    }
+
+    public static func recordIntentionalQuit(in directory: URL? = nil, executable: URL = Paths.executable,
+                                             pid: pid_t = getpid(), bootSessionUUID: String? = nil) {
+        if let runURL = try? runningURL(in: directory),
+           let record = try? JSON.read(RunningRecord.self, at: runURL),
+           record.pid == pid {
+            JSON.remove(runURL)
+        }
+        guard let url = try? quitURL(in: directory) else { return }
+        let record = QuitRecord(bootSessionUUID: bootSessionUUID ?? currentBootSessionUUID(),
+                                executable: executableIdentity(at: executable), at: Date())
+        try? JSON.write(record, to: url)
+    }
+
+    public static func clearIntentionalQuit(in directory: URL? = nil) {
+        if let url = try? quitURL(in: directory) { JSON.remove(url) }
+    }
+
+    public static func isRunning(in directory: URL? = nil) -> Bool {
+        if let url = try? runningURL(in: directory),
+           let record = try? JSON.read(RunningRecord.self, at: url),
+           Spawn.processStamp(record.pid) == record.stamp {
+            return true
+        }
+        guard let dir = try? runtimeDirectory(directory) else { return false }
+        let lockURL = dir.appendingPathComponent("desktop.lock")
+        guard FileManager.default.fileExists(atPath: lockURL.path) else { return false }
+        guard let lock = try? FileLock.tryAcquire(at: lockURL) else { return true }
+        _ = lock
+        return false
+    }
+
+    static func isSuppressedByIntentionalQuit(in directory: URL? = nil, executable: URL = Paths.executable,
+                                              bootSessionUUID: String? = currentBootSessionUUID()) -> Bool {
+        guard let url = try? quitURL(in: directory),
+              let record = try? JSON.read(QuitRecord.self, at: url) else { return false }
+        if let recordedBoot = record.bootSessionUUID, let currentBoot = bootSessionUUID, recordedBoot != currentBoot {
+            JSON.remove(url)
+            return false
+        }
+        let currentExecutable = executableIdentity(at: executable)
+        if record.executable != nil || currentExecutable != nil, record.executable != currentExecutable {
+            JSON.remove(url)
+            return false
+        }
+        return true
+    }
+
+    static func shouldRelaunch(in directory: URL? = nil, now: Date = Date(),
+                               executable: URL = Paths.executable,
+                               bootSessionUUID: String? = currentBootSessionUUID()) -> Bool {
+        guard AppSettingsStore.load().keepMenuBarRunning else { return false }
+        guard !isRunning(in: directory) else { return false }
+        guard !isSuppressedByIntentionalQuit(in: directory, executable: executable, bootSessionUUID: bootSessionUUID) else {
+            return false
+        }
+        if let url = try? launchAttemptURL(in: directory),
+           let attempt = try? JSON.read(LaunchAttempt.self, at: url),
+           now.timeIntervalSince(attempt.at) < launchCooldown,
+           attempt.at <= now.addingTimeInterval(5) {
+            return false
+        }
+        return true
+    }
+
+    static func recordLaunchAttempt(in directory: URL? = nil, at date: Date = Date()) {
+        guard let url = try? launchAttemptURL(in: directory) else { return }
+        try? JSON.write(LaunchAttempt(at: date), to: url)
+    }
+
+    static func launchInMenuBar(bundleURL: URL, in directory: URL? = nil) throws {
+        recordLaunchAttempt(in: directory)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-g", "-a", bundleURL.path, "--args", "--background"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw fail("macOS couldn't reopen ShootCal Backup in the menu bar (exit \(process.terminationStatus)).")
+        }
+    }
+
+    static func currentBootSessionUUID() -> String? {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
+        let uuid = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+        return uuid.isEmpty ? nil : uuid
+    }
+
+    static func executableIdentity(at url: URL) -> ExecutableIdentity? {
+        let resolved = url.resolvingSymlinksInPath().path
+        var st = stat()
+        guard stat(resolved, &st) == 0 else { return nil }
+        return ExecutableIdentity(
+            path: resolved,
+            inode: UInt64(st.st_ino),
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            size: Int64(st.st_size)
+        )
     }
 }
 

@@ -18,6 +18,7 @@ final class DesktopInstance: NSObject {
     private var lock: FileLock?
     private var openMainWindow: OpenWindowAction?
     private var reopenPending = false
+    private(set) var startInMenuBar = false
 
     init(lockDirectory: URL) {
         self.lockDirectory = lockDirectory.standardizedFileURL.resolvingSymlinksInPath()
@@ -29,22 +30,39 @@ final class DesktopInstance: NSObject {
     deinit { center.removeObserver(self) }
 
     /// Register before claiming the lock so a concurrent launch can reach the winner during startup.
-    func claim() throws -> Bool {
+    func claim(startInMenuBar: Bool = false) throws -> Bool {
         if lock != nil { return true }
+        self.startInMenuBar = startInMenuBar
         try FileManager.default.createDirectory(at: lockDirectory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         center.addObserver(self, selector: #selector(receiveReopen(_:)), name: Self.reopenNotification,
                            object: scope, suspensionBehavior: .deliverImmediately)
         do {
-            lock = try FileLock.tryAcquire(at: lockDirectory.appendingPathComponent("desktop.lock"))
+            lock = try acquireLock()
         } catch {
             center.removeObserver(self, name: Self.reopenNotification, object: scope)
             throw error
         }
-        if lock != nil { return true }
+        if lock != nil {
+            DesktopPresence.recordRunning(in: lockDirectory)
+            return true
+        }
         center.removeObserver(self, name: Self.reopenNotification, object: scope)
-        center.postNotificationName(Self.reopenNotification, object: scope, userInfo: nil, deliverImmediately: true)
+        if !startInMenuBar {
+            center.postNotificationName(Self.reopenNotification, object: scope, userInfo: nil, deliverImmediately: true)
+        }
         return false
+    }
+
+    private func acquireLock() throws -> FileLock? {
+        let url = lockDirectory.appendingPathComponent("desktop.lock")
+        if let acquired = try FileLock.tryAcquire(at: url) { return acquired }
+        Thread.sleep(forTimeInterval: 0.02)
+        return try FileLock.tryAcquire(at: url)
+    }
+
+    func recordIntentionalQuit() {
+        DesktopPresence.recordIntentionalQuit(in: lockDirectory)
     }
 
     func attachMainWindow(_ openWindow: OpenWindowAction) {
@@ -52,16 +70,25 @@ final class DesktopInstance: NSObject {
         if reopenPending { _ = reopen() }
     }
 
+    func showMainWindow(using openWindow: OpenWindowAction? = nil) {
+        if let openWindow { openMainWindow = openWindow }
+        _ = reopen()
+    }
+
     /// Return false during startup so AppKit can still handle the normal reopen event.
     func reopen() -> Bool {
+        startInMenuBar = false
+        if let app = NSApp, app.activationPolicy() != .regular {
+            app.setActivationPolicy(.regular)
+        }
         guard let openMainWindow else {
             reopenPending = true
             return false
         }
         reopenPending = false
-        NSApp.unhide(nil)
+        NSApp?.unhide(nil)
         openMainWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp?.activate(ignoringOtherApps: true)
         return true
     }
 

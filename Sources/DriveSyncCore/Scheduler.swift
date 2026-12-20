@@ -31,8 +31,45 @@ public enum Scheduler {
 
     public static func isInstalled(_ id: UUID) -> Bool { agentState == .on }
 
-    /// The agent's job: start each scheduled backup that is due. Backups run one at a time.
+    /// True whenever the background launch agent is needed (for any nightly schedule or menu bar recovery).
+    public static var needsAgent: Bool {
+        let scheduled = ((try? ProfileStore.all()) ?? []).contains(where: \.schedule.enabled)
+        return scheduled || AppSettingsStore.load().keepMenuBarRunning
+    }
+
+    /// Reconciles the background launch agent with saved schedules and settings on app startup.
+    @discardableResult
+    public static func reconcileAgent() -> AgentState {
+        guard managesAgent else { return .on }
+        if needsAgent {
+            if agent.status != .enabled {
+                do {
+                    try agent.register()
+                } catch {
+                    if agent.status != .requiresApproval {
+                        NSLog("ShootCal Backup couldn't reconcile its background agent: %@", error.localizedDescription)
+                    }
+                }
+            }
+        } else if agent.status == .enabled {
+            try? agent.unregister()
+        }
+        return agentState
+    }
+
+    /// Explicitly registers the background agent (for example from a "Turn On" button in the UI).
+    public static func enableAgent() throws {
+        let allowAnyPath = ProcessInfo.processInfo.environment["DRIVESYNC_ALLOW_ANY_PATH"] == "1"
+        guard Paths.isInstalledApp || allowAnyPath else {
+            throw fail("Move ShootCal Backup to your Applications folder before turning on the background agent.")
+        }
+        try registerAgent()
+    }
+
+    /// The agent's job: keep the menu bar app running if requested, and start each scheduled backup that is due.
+    /// Backups run one at a time.
     public static func runDueBackups() throws -> Bool {
+        ensureMenuBarAppRunning()
         var ok = true
         for profile in try ProfileStore.all() where profile.schedule.enabled {
             do {
@@ -45,6 +82,42 @@ public enum Scheduler {
             }
         }
         return ok
+    }
+
+    @discardableResult
+    static func ensureMenuBarAppRunning(in runtimeDirectory: URL? = nil,
+                                        bundleURL: URL? = nil,
+                                        launcher: ((URL) throws -> Void)? = nil) -> Bool {
+        guard DesktopPresence.shouldRelaunch(in: runtimeDirectory) else { return false }
+        let allowAnyPath = ProcessInfo.processInfo.environment["DRIVESYNC_ALLOW_ANY_PATH"] == "1"
+        guard let bundle = bundleURL ?? (Paths.isInstalledApp || allowAnyPath ? Paths.appBundleURL : nil) else {
+            return false
+        }
+        do {
+            if let launcher {
+                DesktopPresence.recordLaunchAttempt(in: runtimeDirectory)
+                try launcher(bundle)
+            } else {
+                try DesktopPresence.launchInMenuBar(bundleURL: bundle, in: runtimeDirectory)
+            }
+            WorkerLife.log("Reopened ShootCal Backup in the menu bar.")
+            return true
+        } catch {
+            WorkerLife.log("Couldn't reopen ShootCal Backup in the menu bar: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    static func syncAgentForSettings(_ settings: AppSettings) throws {
+        if settings.keepMenuBarRunning {
+            let allowAnyPath = ProcessInfo.processInfo.environment["DRIVESYNC_ALLOW_ANY_PATH"] == "1"
+            guard Paths.isInstalledApp || allowAnyPath else {
+                throw fail("Move ShootCal Backup to your Applications folder before keeping it in the menu bar.")
+            }
+            try registerAgent()
+        } else {
+            unregisterAgentIfUnused(excludingProfile: nil)
+        }
     }
 
     static func apply(_ profile: Profile) throws {
@@ -66,20 +139,25 @@ public enum Scheduler {
         guard managesAgent else { return }
         if agent.status != .enabled {
             do { try agent.register() } catch {
-                if agent.status != .requiresApproval { throw fail("macOS didn't allow nightly backups: \(error.localizedDescription)") }
+                if agent.status != .requiresApproval { throw fail("macOS didn't allow the background agent: \(error.localizedDescription)") }
             }
         }
         if agent.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
-            throw fail("Allow ShootCal Backup in System Settings → General → Login Items & Extensions, then turn on the nightly backup again.")
+            throw fail("Allow ShootCal Backup in System Settings → General → Login Items & Extensions, then try again.")
         }
     }
 
     static func remove(_ id: UUID) throws {
         JSON.remove(try RunStore.cursorURL(id))
-        // Keep the agent while any other backup is scheduled, or a quota retry may still need it.
+        unregisterAgentIfUnused(excludingProfile: id)
+    }
+
+    private static func unregisterAgentIfUnused(excludingProfile id: UUID?) {
+        // Keep the agent while any other backup is scheduled or menu bar recovery is enabled.
         let others = ((try? ProfileStore.all()) ?? []).filter { $0.id != id && $0.schedule.enabled }
-        guard managesAgent, others.isEmpty, agent.status == .enabled else { return }
+        let keepMenuBar = AppSettingsStore.load().keepMenuBarRunning
+        guard managesAgent, others.isEmpty, !keepMenuBar, agent.status == .enabled else { return }
         try? agent.unregister()
     }
 

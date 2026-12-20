@@ -14,6 +14,8 @@ enum WorkerLife {
     static let logLimit: UInt64 = 1_000_000
     private static var sources: [DispatchSourceSignal] = []
     private static let queue = DispatchQueue(label: "DriveSync.worker-signals")
+    private static let logLock = NSLock()
+    private static var attachedToLog = false
 
     static var exitURL: URL { get throws { try Paths.directory("runtime").appendingPathComponent("worker-exit.json") } }
     static var logURL: URL { get throws { try Paths.directory("logs").appendingPathComponent("worker.log") } }
@@ -51,7 +53,17 @@ enum WorkerLife {
 
     static func log(_ message: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
-        FileHandle.standardError.write(Data("\(stamp) [\(getpid()) \(command)] \(message)\n".utf8))
+        let line = Data("\(stamp) [\(getpid()) \(command)] \(message)\n".utf8)
+        logLock.withLock {
+            if command == "__agent", !attachedToLog {
+                attachedToLog = true
+                if let fd = openLog() {
+                    _ = dup2(fd, STDERR_FILENO)
+                    close(fd)
+                }
+            }
+            FileHandle.standardError.write(line)
+        }
     }
 
     /// Call when a backup process is about to end without finishing its run.

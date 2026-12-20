@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.11
+
+- Settings now includes **Keep ShootCal Backup in the menu bar**, letting the background launch agent silently reopen the menu bar icon (without popping open a window) if the app closes unexpectedly, after an update, or after login, while still respecting an intentional Quit.
+- ShootCal Backup now reconciles its background `SMAppService` agent on launch and warns in both Scheduled Backup and Settings if the agent is turned off or awaiting Login Items approval.
+- Scheduled background agent runs now log starts, completions, menu bar relaunches, and startup errors to `~/Library/Application Support/ShootCal Backup/logs/worker.log` without touching the log file during idle ticks.
+
 ## 0.4.10
 
 - Overlap and descendant path checks now handle the filesystem root (`/`), trailing slashes, and empty parent paths consistently when validating local folder pairs and destination aliases.
