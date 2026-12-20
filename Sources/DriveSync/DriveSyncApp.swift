@@ -16,8 +16,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if DesktopInstance.shared.startInMenuBar {
+            // AppKit state restoration can recreate a previously open window even when
+            // defaultLaunchBehavior is suppressed; close normal windows until the user opens the app.
+            for window in NSApp.windows where window.level == .normal {
+                window.orderOut(nil)
+                window.close()
+            }
+            return
+        }
         // `swift run` builds aren't bundled; make them behave like a normal app.
-        if Bundle.main.bundleURL.pathExtension != "app", !DesktopInstance.shared.startInMenuBar {
+        if Bundle.main.bundleURL.pathExtension != "app" {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -85,6 +94,7 @@ struct DriveSyncApp15: App {
         }
         .defaultSize(width: 1100, height: 720)
         .defaultLaunchBehavior(DesktopInstance.shared.startInMenuBar ? .suppressed : .presented)
+        .restorationBehavior(DesktopInstance.shared.startInMenuBar ? .disabled : .automatic)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Backup") { model.newProfile() }.keyboardShortcut("n")
@@ -134,24 +144,31 @@ private struct DesktopMainWindow: View {
     var body: some View {
         ContentView()
             .onAppear { DesktopInstance.shared.attachMainWindow(openWindow) }
-            .background(LegacyBackgroundWindowSuppressor())
+            .background(BackgroundWindowSuppressor())
     }
 }
 
-/// On macOS 14 (before `defaultLaunchBehavior(.suppressed)`), closes the auto-opened
-/// initial window once when launched with `--background`.
-private struct LegacyBackgroundWindowSuppressor: NSViewRepresentable {
+/// Closes any auto-opened or restored main window during a `--background` launch until
+/// the user explicitly opens ShootCal Backup.
+private struct BackgroundWindowSuppressor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        if #unavailable(macOS 15.0), DesktopInstance.shared.startInMenuBar {
-            DispatchQueue.main.async {
-                if DesktopInstance.shared.startInMenuBar {
-                    view.window?.close()
-                }
-            }
-        }
+        let view = SuppressorView()
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class SuppressorView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, DesktopInstance.shared.startInMenuBar else { return }
+            window.orderOut(nil)
+            DispatchQueue.main.async {
+                if DesktopInstance.shared.startInMenuBar {
+                    window.orderOut(nil)
+                    window.close()
+                }
+            }
+        }
+    }
 }

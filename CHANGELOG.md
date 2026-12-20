@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.12
+
+- Background menu bar relaunches (`--background`) now also disable macOS window state restoration so a previously open main window never reappears behind the menu bar icon.
+
 ## 0.4.11
 
 - Settings now includes **Keep ShootCal Backup in the menu bar**, letting the background launch agent silently reopen the menu bar icon (without popping open a window) if the app closes unexpectedly, after an update, or after login, while still respecting an intentional Quit.
