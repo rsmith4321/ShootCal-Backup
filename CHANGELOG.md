@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.14
+
+- Added **Exclude File Types** in the folder editor (and `--exclude-type` in `shootcal-backup add`) so you can skip files and macOS packages (such as `.lrdata`, `.mov`, or `.tmp`) by extension without writing filter rules. Extensions match case-insensitively across Compare, Update, Mirror, and Folder Sizes, while leaving any matching files already on Drive untouched.
+
 ## 0.4.13
 
 - Folder size measurements are now cached and published per folder pair, so adding, removing, or editing one folder keeps existing folders' Mac and Google Drive sizes instead of re-scanning the entire backup.

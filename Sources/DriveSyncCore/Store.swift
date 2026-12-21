@@ -372,6 +372,11 @@ public enum PairRules {
         for path in pair.excludedSubfolders {
             _ = try Engine.exclusionRule(for: path, folder: true)
         }
+        for fileType in pair.excludedFileTypes {
+            guard FileTypeExclusion.isValid(fileType) else {
+                throw fail("Each excluded file type must be a file extension like “lrdata” or “mov”.")
+            }
+        }
     }
 
     public static func isSafeDrivePath(_ path: String) -> Bool {

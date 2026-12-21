@@ -30,6 +30,72 @@ public enum ExclusionPreset: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
+/// Normalizes and validates file extensions (including macOS packages like `.lrdata`).
+public enum FileTypeExclusion {
+    static let maxLength = 64
+    private static let forbiddenScalars = CharacterSet(charactersIn: "/\\:*?[]{}")
+
+    /// Accepts forms like `"lrdata"`, `".lrdata"`, or `"*.LRDATA"` and returns `"lrdata"`,
+    /// or `nil` if the input is empty or contains unsafe path/glob characters.
+    public static func normalize(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("*.") {
+            trimmed.removeFirst(2)
+        } else if trimmed.hasPrefix(".") {
+            trimmed.removeFirst()
+        }
+        let lower = trimmed.lowercased()
+        guard !lower.isEmpty,
+              lower.unicodeScalars.count <= maxLength,
+              !lower.hasPrefix("."),
+              !lower.hasSuffix("."),
+              !lower.contains(".."),
+              !lower.unicodeScalars.contains(where: {
+                  forbiddenScalars.contains($0)
+                      || CharacterSet.controlCharacters.contains($0)
+                      || CharacterSet.whitespacesAndNewlines.contains($0)
+              }) else {
+            return nil
+        }
+        return lower
+    }
+
+    public static func isValid(_ value: String) -> Bool {
+        normalize(value) == value
+    }
+
+    /// Normalizes valid entries and deduplicates/sorts the list. Invalid entries are kept
+    /// untouched so `PairRules.validate` can report them instead of silently dropping them.
+    public static func ordered(_ types: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in types {
+            let value = normalize(entry) ?? entry
+            if seen.insert(value).inserted { result.append(value) }
+        }
+        return result.sorted()
+    }
+
+    /// Splits comma-, semicolon-, or whitespace-separated extension lists from UI or CLI input.
+    public static func parseList(_ input: String) -> (valid: [String], invalid: [String]) {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;"))
+        let tokens = input.unicodeScalars
+            .split(whereSeparator: separators.contains)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        var valid: [String] = []
+        var invalid: [String] = []
+        for token in tokens {
+            if let normalized = normalize(token) {
+                valid.append(normalized)
+            } else {
+                invalid.append(token)
+            }
+        }
+        return (ordered(valid), invalid)
+    }
+}
+
 public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -47,6 +113,10 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
     public var exclusionPresets: [ExclusionPreset] {
         didSet { exclusionPresets = ExclusionPreset.ordered(exclusionPresets) }
     }
+    /// File extensions (e.g. "lrdata", "mov") skipped as both files and macOS packages, case-insensitively.
+    public var excludedFileTypes: [String] {
+        didSet { excludedFileTypes = FileTypeExclusion.ordered(excludedFileTypes) }
+    }
     /// Extra rclone filter rules, each starting with "+ " or "- ".
     public var filters: [String]
     public var sourceIdentity: SourceIdentity?
@@ -56,7 +126,7 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
 
     public init(id: UUID = UUID(), name: String = "", source: String = "", remote: String = "",
                 destination: String = "", includeSubfolders: [String] = [], excludedSubfolders: [String] = [],
-                exclusionPresets: [ExclusionPreset] = [], filters: [String] = [],
+                exclusionPresets: [ExclusionPreset] = [], excludedFileTypes: [String] = [], filters: [String] = [],
                 sourceIdentity: SourceIdentity? = nil, mode: SyncMode = .update, compareByChecksum: Bool = false) {
         self.id = id
         self.name = name
@@ -66,6 +136,7 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
         self.includeSubfolders = includeSubfolders
         self.excludedSubfolders = excludedSubfolders
         self.exclusionPresets = ExclusionPreset.ordered(exclusionPresets)
+        self.excludedFileTypes = FileTypeExclusion.ordered(excludedFileTypes)
         self.filters = filters
         self.sourceIdentity = sourceIdentity
         self.mode = mode
@@ -74,7 +145,7 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, source, remote, destination, includeSubfolders, excludedSubfolders, filters, sourceIdentity, mode, compareByChecksum
-        case folderExclusionFilterCount, exclusionPresets, presetExclusionFilterCount, customFilters
+        case folderExclusionFilterCount, exclusionPresets, presetExclusionFilterCount, excludedFileTypes, fileTypeExclusionFilterCount, customFilters
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,6 +158,7 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
         includeSubfolders = try c.decodeIfPresent([String].self, forKey: .includeSubfolders) ?? []
         excludedSubfolders = try c.decodeIfPresent([String].self, forKey: .excludedSubfolders) ?? []
         exclusionPresets = ExclusionPreset.ordered(try c.decodeIfPresent([ExclusionPreset].self, forKey: .exclusionPresets) ?? [])
+        excludedFileTypes = FileTypeExclusion.ordered(try c.decodeIfPresent([String].self, forKey: .excludedFileTypes) ?? [])
         if let customFilters = try c.decodeIfPresent([String].self, forKey: .customFilters) {
             filters = customFilters
         } else {
@@ -100,6 +172,11 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
             if try c.decodeIfPresent(Int.self, forKey: .presetExclusionFilterCount) == presetRules.count,
                filters.starts(with: presetRules) {
                 filters.removeFirst(presetRules.count)
+            }
+            let fileTypeRules = Engine.fileTypeExclusionRules(excludedFileTypes)
+            if try c.decodeIfPresent(Int.self, forKey: .fileTypeExclusionFilterCount) == fileTypeRules.count,
+               filters.starts(with: fileTypeRules) {
+                filters.removeFirst(fileTypeRules.count)
             }
         }
         sourceIdentity = try c.decodeIfPresent(SourceIdentity.self, forKey: .sourceIdentity)
@@ -118,16 +195,23 @@ public struct FolderPair: Codable, Identifiable, Hashable, Sendable {
         try c.encode(excludedSubfolders, forKey: .excludedSubfolders)
         let compatibilityRules = Engine.literalFolderExclusionRules(excludedSubfolders)
         let presetRules = Engine.presetExclusionRules(exclusionPresets)
+        let fileTypeRules = Engine.fileTypeExclusionRules(excludedFileTypes)
         // Older waiting workers still read filters even when they do not know the new scope fields.
-        try c.encode(compatibilityRules + presetRules + filters, forKey: .filters)
+        try c.encode(compatibilityRules + presetRules + fileTypeRules + filters, forKey: .filters)
         if !compatibilityRules.isEmpty {
             try c.encode(compatibilityRules.count, forKey: .folderExclusionFilterCount)
         }
         if !exclusionPresets.isEmpty {
             try c.encode(exclusionPresets, forKey: .exclusionPresets)
+        }
+        if !excludedFileTypes.isEmpty {
+            try c.encode(excludedFileTypes, forKey: .excludedFileTypes)
+        }
+        if !exclusionPresets.isEmpty || !excludedFileTypes.isEmpty {
             try c.encode(filters, forKey: .customFilters)
         }
         if !presetRules.isEmpty { try c.encode(presetRules.count, forKey: .presetExclusionFilterCount) }
+        if !fileTypeRules.isEmpty { try c.encode(fileTypeRules.count, forKey: .fileTypeExclusionFilterCount) }
         try c.encodeIfPresent(sourceIdentity, forKey: .sourceIdentity)
         try c.encode(mode, forKey: .mode)
         try c.encode(compareByChecksum, forKey: .compareByChecksum)

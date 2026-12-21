@@ -142,11 +142,37 @@ public enum Engine {
         }
     }
 
+    /// Generates case-insensitive rclone exclude rules covering both regular files (`*.ext`)
+    /// and macOS package directories (`*.ext/**`) so bundle extensions like `.lrdata` are pruned.
+    static func fileTypeExclusionRules(_ fileTypes: [String]) -> [String] {
+        let classUnsafe = CharacterSet(charactersIn: "*?[]{}\\-^!")
+        return FileTypeExclusion.ordered(fileTypes).compactMap { FileTypeExclusion.normalize($0) }.flatMap { ext in
+            var pattern = ""
+            for scalar in ext.unicodeScalars {
+                let text = String(scalar)
+                let lower = text.lowercased()
+                let upper = text.uppercased()
+                if lower != upper,
+                   lower.unicodeScalars.count == 1,
+                   upper.unicodeScalars.count == 1,
+                   let l = lower.unicodeScalars.first,
+                   let u = upper.unicodeScalars.first,
+                   !classUnsafe.contains(l), !classUnsafe.contains(u) {
+                    pattern += "[\(lower)\(upper)]"
+                } else {
+                    pattern += escapeGlob(text)
+                }
+            }
+            return ["- *.\(pattern)", "- *.\(pattern)/**"]
+        }
+    }
+
     public static func filterRules(for pair: FolderPair) -> [String] {
         // rclone uses the first applicable rule. A selected folder exclusion takes
         // precedence over an include rule that would otherwise copy from that folder.
         let folderExclusions = literalFolderExclusionRules(pair.excludedSubfolders)
-        var rules = defaultExcludes + folderExclusions + presetExclusionRules(pair.exclusionPresets) + pair.filters
+        var rules = defaultExcludes + folderExclusions + presetExclusionRules(pair.exclusionPresets)
+            + fileTypeExclusionRules(pair.excludedFileTypes) + pair.filters
         if !pair.includeSubfolders.isEmpty {
             if pair.filters.contains(where: { PathScalars.startsWithBytes($0, "+ ") }) {
                 // rclone uses the first matching rule. Establish the folder boundary before
@@ -160,9 +186,9 @@ public enum Engine {
         return rules
     }
 
-    /// The backup's rules without its folder selection: system clutter, presets and extra filters.
+    /// The backup's rules without its folder selection: system clutter, presets, file types and extra filters.
     static func selectionFreeRules(for pair: FolderPair) -> [String] {
-        defaultExcludes + presetExclusionRules(pair.exclusionPresets) + pair.filters
+        defaultExcludes + presetExclusionRules(pair.exclusionPresets) + fileTypeExclusionRules(pair.excludedFileTypes) + pair.filters
     }
 
     static func commonArguments(_ profile: Profile, logLevel: String = "DEBUG") -> [String] {

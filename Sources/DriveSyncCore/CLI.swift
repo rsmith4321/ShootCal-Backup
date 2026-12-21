@@ -24,9 +24,10 @@ public enum CLI {
       report [--profile NAME] [--days N] [--json]
                                   Past runs (kept for 90 days).
       list                        Backups and Google Drive connections.
-      add --profile NAME --source PATH --drive REMOTE:FOLDER [--only SUB1,SUB2] [--exclude-folder PATH] [--mirror] [--checksum]
+      add --profile NAME --source PATH --drive REMOTE:FOLDER [--only SUB1,SUB2] [--exclude-folder PATH] [--exclude-type EXT] [--mirror] [--checksum]
                                   Add a folder to a backup (creates it if needed). Repeat
-                                  --exclude-folder for each source-relative folder to skip.
+                                  --exclude-folder for each source-relative folder to skip, and
+                                  --exclude-type for each file or package extension to skip.
       mode --profile NAME update|mirror [--pair NAME]
                                   Switch a backup's folders between Update (never deletes
                                   on Drive) and Mirror (files gone from the Mac move to
@@ -209,6 +210,7 @@ public enum CLI {
     private static func addFolderPair(_ arguments: [String]) throws -> Bool {
         var values: [String: String] = [:]
         var exclusions = [String]()
+        var fileTypes = [String]()
         var mode = SyncMode.update
         var checksum = false
         var remaining = arguments[...]
@@ -220,7 +222,7 @@ public enum CLI {
                 guard parts.count == 1 else { return false }
                 if key == "--mirror" { mode = .mirror }
                 if key == "--checksum" { checksum = true }
-            case "--profile", "--source", "--drive", "--only", "--exclude-folder":
+            case "--profile", "--source", "--drive", "--only", "--exclude-folder", "--exclude-type":
                 let value: String
                 if parts.count == 2 {
                     value = String(parts[1])
@@ -231,6 +233,12 @@ public enum CLI {
                 guard !value.isEmpty else { return false }
                 if key == "--exclude-folder" {
                     exclusions.append(value)
+                } else if key == "--exclude-type" {
+                    let parsed = FileTypeExclusion.parseList(value)
+                    guard parsed.invalid.isEmpty, !parsed.valid.isEmpty else {
+                        throw fail("Each excluded file type must be a file extension like “lrdata” or “mov”.")
+                    }
+                    fileTypes.append(contentsOf: parsed.valid)
                 } else {
                     guard values.updateValue(value, forKey: key) == nil else { return false }
                 }
@@ -246,7 +254,7 @@ public enum CLI {
         let afterColon = drive.unicodeScalars.index(after: colon)
         let pair = FolderPair(source: URL(fileURLWithPath: source).resolvingSymlinksInPath().path,
                               remote: String(drive.unicodeScalars[..<colon]), destination: String(drive.unicodeScalars[afterColon...]),
-                              includeSubfolders: only, excludedSubfolders: exclusions, mode: mode,
+                              includeSubfolders: only, excludedSubfolders: exclusions, excludedFileTypes: fileTypes, mode: mode,
                               compareByChecksum: checksum)
         profile.pairs.append(pair)
         try ProfileStore.save(profile)

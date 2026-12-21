@@ -122,4 +122,117 @@ extension EngineTests {
         }
         #expect(try FolderInventory.scan(pair, onDrive: true) { false } == localSizes)
     }
+
+    @Test func fileTypeExclusionNormalizationValidationAndRoundTrip() throws {
+        #expect(FileTypeExclusion.normalize("lrdata") == "lrdata")
+        #expect(FileTypeExclusion.normalize(".LRDATA") == "lrdata")
+        #expect(FileTypeExclusion.normalize("*.MOV") == "mov")
+        #expect(FileTypeExclusion.normalize("tar.gz") == "tar.gz")
+        #expect(FileTypeExclusion.normalize("lrcat-data") == "lrcat-data")
+        for bad in ["", ".", "*.", "..lrdata", ".*lrdata", "*lrdata", "a/b", "a\\b", "a:b", "a?b", "a[b]", "a.b.", "a..b", String(repeating: "a", count: 65)] {
+            #expect(FileTypeExclusion.normalize(bad) == nil)
+        }
+        let parsed = FileTypeExclusion.parseList(" .MOV, *.lrdata; tmp  a/b  .mov ")
+        #expect(parsed.valid == ["lrdata", "mov", "tmp"])
+        #expect(parsed.invalid == ["a/b"])
+
+        let (_, legacy) = try makePair()
+        var pair = legacy
+        pair.exclusionPresets = [.temporaryFiles]
+        pair.excludedFileTypes = [".MOV", "lrdata", "*.mov"]
+        pair.filters = ["+ *.xmp"]
+        #expect(pair.excludedFileTypes == ["lrdata", "mov"])
+        try PairRules.validate(pair)
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let bytes = try encoder.encode(pair)
+        let decoded = try decoder.decode(FolderPair.self, from: bytes)
+        #expect(decoded == pair)
+        #expect(decoded.filters == ["+ *.xmp"])
+        #expect(Engine.digest(pair: decoded, removals: []) != Engine.digest(pair: legacy, removals: []))
+
+        // Older workers that ignore excludedFileTypes and customFilters still enforce the compatibility rules.
+        var oldPayload = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        oldPayload.removeValue(forKey: "excludedFileTypes")
+        oldPayload.removeValue(forKey: "fileTypeExclusionFilterCount")
+        oldPayload.removeValue(forKey: "presetExclusionFilterCount")
+        oldPayload.removeValue(forKey: "exclusionPresets")
+        oldPayload.removeValue(forKey: "customFilters")
+        let legacyView = try decoder.decode(FolderPair.self, from: JSONSerialization.data(withJSONObject: oldPayload))
+        #expect(legacyView.filters == Engine.presetExclusionRules(pair.exclusionPresets)
+            + Engine.fileTypeExclusionRules(pair.excludedFileTypes) + pair.filters)
+
+        var invalidPair = legacy
+        invalidPair.excludedFileTypes = ["bad/ext"]
+        #expect(throws: DriveSyncError.self) { try PairRules.validate(invalidPair) }
+    }
+
+    @Test func excludedFileTypesSkipFilesAndMacPackagesCaseInsensitivelyAndProtectDrive() throws {
+        let (profile, original) = try makePair()
+        let remote = drive.appendingPathComponent("Archive/Photos")
+        var pair = original
+        pair.excludedFileTypes = [".LRDATA", "*.mov"]
+        pair.filters = ["+ *.jpg"]
+
+        let excluded = [
+            "Catalog Previews.lrdata/0/preview.jpg",
+            "Nested/Smart.LRDATA/inner/smart.jpg",
+            "standalone.lrdata",
+            "clip.MOV",
+            "Nested/clip.mov",
+        ]
+        let kept = [
+            "Catalog.lrcat",
+            "Catalog.lrcat-data/ai.db",
+            "keep.lrdata2",
+            "remove.jpg",
+        ]
+        for path in excluded {
+            try write("kept on Drive", path, in: remote)
+            try write("local skipped", path, in: source)
+        }
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("Empty Package.lrdata"), withIntermediateDirectories: true)
+        for path in kept { try write("original", path, in: source) }
+        let obsolete = "obsolete.dng"
+        try write("obsolete", obsolete, in: remote)
+
+        let localSizes = try FolderInventory.scan(pair, onDrive: false) { false }
+        #expect(localSizes.values.reduce(0, +) == Int64(kept.count * "original".utf8.count))
+
+        let preview = try Engine.compare(pair, profile: profile, mode: .mirror)
+        #expect(preview.tallies.upload.files == kept.count)
+        #expect(preview.removals == [obsolete])
+
+        let update = try Engine.run(pair, profile: profile, mode: .update, approvedDigest: nil, deadline: nil,
+                                    control: { .run }, progress: { _ in })
+        #expect(update.uploadedFiles == kept.count)
+        #expect(!FileManager.default.fileExists(atPath: remote.appendingPathComponent("Empty Package.lrdata").path))
+
+        let fresh = try Engine.compare(pair, profile: profile, mode: .mirror)
+        let mirror = try Engine.run(pair, profile: profile, mode: .mirror, approvedDigest: fresh.removalDigest,
+                                    deadline: nil, control: { .run }, progress: { _ in })
+        #expect(mirror.state == .complete)
+        #expect(mirror.removedFiles == 1)
+        for path in excluded {
+            #expect(try String(contentsOf: remote.appendingPathComponent(path), encoding: .utf8) == "kept on Drive")
+        }
+        for path in kept {
+            #expect(try String(contentsOf: remote.appendingPathComponent(path), encoding: .utf8) == "original")
+        }
+        #expect(!FileManager.default.fileExists(atPath: remote.appendingPathComponent(obsolete).path))
+    }
+
+    @Test func cliAddSupportsExcludeTypeAndRejectsInvalidValues() throws {
+        #expect(CLI.main(["shootcal-backup", "add", "--profile", "CLI File Types",
+                          "--source", source.path, "--drive", "testdrive:Archive/Typed",
+                          "--exclude-type", ".MOV,lrdata", "--exclude-type=*.tmp"]) == 0)
+        let saved = try ProfileStore.find("CLI File Types")
+        #expect(saved.pairs.first?.excludedFileTypes == ["lrdata", "mov", "tmp"])
+
+        #expect(CLI.main(["shootcal-backup", "add", "--profile", "CLI Bad Types",
+                          "--source", source.path, "--drive", "testdrive:Archive/Bad",
+                          "--exclude-type", "foo/bar"]) == 1)
+        #expect((try? ProfileStore.find("CLI Bad Types")) == nil)
+    }
 }

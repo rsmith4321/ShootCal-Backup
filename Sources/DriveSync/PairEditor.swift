@@ -11,6 +11,8 @@ struct PairEditor: View {
     @State var pair: FolderPair
 
     @State private var filtersText = ""
+    @State private var fileTypeInput = ""
+    @State private var fileTypeError: String?
     @State private var browsing = false
     @State private var dropTargeted = false
 
@@ -102,6 +104,54 @@ struct PairEditor: View {
                                     detail: "Skip files ending in .tmp or .temp.")
                 } header: {
                     Text("Exclusion Presets")
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("Add file extensions", text: $fileTypeInput, prompt: Text("lrdata, mov, tmp"))
+                            .labelsHidden()
+                            .onSubmit { addFileTypes() }
+                            .onChange(of: fileTypeInput) { fileTypeError = nil }
+                        Button("Add") { addFileTypes() }
+                            .disabled(fileTypeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let fileTypeError {
+                        Label {
+                            Text(fileTypeError).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").iconTint(.warning)
+                        }
+                        .font(.callout)
+                    }
+                    if !pair.excludedFileTypes.isEmpty {
+                        FileTypeChipFlow(spacing: 6) {
+                            ForEach(pair.excludedFileTypes, id: \.self) { ext in
+                                HStack(spacing: 4) {
+                                    Text(".\(ext)")
+                                        .font(.callout.monospaced())
+                                    Button {
+                                        pair.excludedFileTypes.removeAll { $0 == ext }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Remove .\(ext) exclusion")
+                                    .help("Stop excluding .\(ext) files")
+                                }
+                                .padding(.leading, 8)
+                                .padding(.trailing, 5)
+                                .padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Exclude File Types")
+                } footer: {
+                    Text("Optional. Skip files and macOS packages ending in these extensions, regardless of case. Separate multiple extensions with commas or spaces. Excluded files already on Drive stay in place.")
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -285,7 +335,29 @@ struct PairEditor: View {
         return nil
     }
 
+    @discardableResult
+    private func addFileTypes() -> Bool {
+        let trimmed = fileTypeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            fileTypeError = nil
+            return true
+        }
+        let parsed = FileTypeExclusion.parseList(trimmed)
+        if !parsed.valid.isEmpty {
+            pair.excludedFileTypes = FileTypeExclusion.ordered(pair.excludedFileTypes + parsed.valid)
+        }
+        if parsed.invalid.isEmpty {
+            fileTypeInput = ""
+            fileTypeError = nil
+            return true
+        }
+        fileTypeInput = parsed.invalid.joined(separator: ", ")
+        fileTypeError = "Enter file extensions without slashes or wildcards, like lrdata or mov."
+        return false
+    }
+
     private func save() {
+        guard addFileTypes() else { return }
         pair.filters = filtersText.unicodeScalars
             .split(whereSeparator: CharacterSet.newlines.contains)
             .map { String($0).trimmingCharacters(in: .whitespaces) }
@@ -447,6 +519,48 @@ struct DriveBrowser: View {
             } catch {
                 listing.showFailure(error, for: request)
             }
+        }
+    }
+}
+
+/// Wraps excluded file-type chips across rows inside the grouped form.
+private struct FileTypeChipFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }
