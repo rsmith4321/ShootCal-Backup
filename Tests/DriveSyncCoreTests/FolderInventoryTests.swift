@@ -73,12 +73,38 @@ extension EngineTests {
         var pair = FolderPair(source: source.path, remote: "testdrive", destination: "Archive/missing",
                               sourceIdentity: try SourceCheck.identify(source.path))
         #expect(throws: DriveSyncError.self) { try FolderInventory.scan(pair, onDrive: true) { false } }
+        #expect(throws: DriveSyncError.self) { try FolderInventory.tree(pair, onDrive: true) { false } }
         try inventoryFile("Archive/not-a-directory", bytes: 7, under: drive)
         pair.destination = "Archive/not-a-directory"
         #expect(throws: DriveSyncError.self) { try FolderInventory.scan(pair, onDrive: true) { false } }
+        #expect(throws: DriveSyncError.self) {
+            try FolderInventory.tree(pair, onDrive: true, allowMissingDestination: true) { false }
+        }
         try FileManager.default.moveItem(at: source, to: source.deletingLastPathComponent().appendingPathComponent("renamed"))
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         #expect(throws: DriveSyncError.self) { try FolderInventory.scan(pair, onDrive: false) { false } }
+    }
+
+    @Test func folderTreeTreatsMissingDriveDestinationAsEmptyWhenAllowed() throws {
+        let missing = FolderPair(source: source.path, remote: "testdrive", destination: "Archive/brand-new",
+                                 sourceIdentity: try SourceCheck.identify(source.path))
+        let tree = try FolderInventory.tree(missing, onDrive: true, ignoringFolderSelection: true,
+                                            allowMissingDestination: true) { false }
+        #expect(tree == ["": FolderTotals(bytes: 0, files: 0)])
+
+        // An unconfigured or unreachable remote must still fail even when missing folders are allowed.
+        let disconnected = FolderPair(source: source.path, remote: "disconnected", destination: "Archive/brand-new",
+                                      sourceIdentity: try SourceCheck.identify(source.path))
+        #expect(throws: DriveSyncError.self) {
+            try FolderInventory.tree(disconnected, onDrive: true, ignoringFolderSelection: true,
+                                     allowMissingDestination: true) { false }
+        }
+
+        let notFoundLog = Data(#"{"level":"notice","msg":"Failed to lsjson: directory not found"}"#.utf8)
+        let limitLog = Data(#"{"level":"error","msg":"googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded"}"#.utf8)
+        #expect(FolderInventory.isMissingDestination(status: 3, stderr: notFoundLog))
+        #expect(!FolderInventory.isMissingDestination(status: 1, stderr: notFoundLog))
+        #expect(!FolderInventory.isMissingDestination(status: 3, stderr: limitLog))
     }
 
     @Test func folderInventoryCancelsAnAlreadyLaunchedListing() throws {

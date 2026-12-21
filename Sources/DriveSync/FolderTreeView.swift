@@ -42,8 +42,8 @@ struct FolderTreeView: View {
 
     private struct BuildKey: Equatable {
         var pairs: [UUID]
-        var measured: Date?
-        var refreshed: Date?
+        var localMeasured: [UUID: Date]
+        var driveMeasured: [UUID: Date]
         var rowCount: Int
         var sort: String
     }
@@ -167,13 +167,14 @@ struct FolderTreeView: View {
         let sizes = sizes(node)
         let pair = pair(node.pairID)
         let shown = pair.map { includedBytes(node, pair: $0) } ?? sizes?.localBytes
+        let measuringLocal = inventory?.measuringLocalPairIDs.contains(node.pairID) == true
         return Group {
             if let shown {
                 Text(Format.bytes(shown))
                     .foregroundStyle(pair.map { check(node, pair: $0) } == .off ? .secondary : .primary)
                     .help(fileCount(sizes?.localFiles))
             } else {
-                Text(inventory?.isRefreshing == true ? "Measuring…" : "—").foregroundStyle(.secondary)
+                Text(measuringLocal ? "Measuring…" : "—").foregroundStyle(.secondary)
             }
         }
         .monospacedDigit()
@@ -182,14 +183,16 @@ struct FolderTreeView: View {
     private func driveCell(_ node: FolderNode) -> some View {
         let sizes = sizes(node)
         let bytes = pair(node.pairID).flatMap { driveBytes(node, pair: $0) } ?? sizes?.driveBytes
+        let driveMeasured = inventory?.driveMeasuredAt(for: node.pairID) != nil
+        let measuringDrive = inventory?.measuringDrivePairIDs.contains(node.pairID) == true
         return Group {
             if let bytes {
                 Text(Format.bytes(bytes)).help(driveHelp(node, sizes: sizes))
-            } else if inventory?.isRefreshing == true, inventory?.refreshedAt == nil {
+            } else if measuringDrive, !driveMeasured {
                 Text("Measuring…").foregroundStyle(.secondary)
             } else {
                 Text("—").foregroundStyle(.secondary)
-                    .help(inventory?.refreshedAt == nil ? "Google Drive hasn't been measured yet." : "Not on Google Drive")
+                    .help(driveMeasured ? "Not on Google Drive" : "Google Drive hasn't been measured yet.")
             }
         }
         .monospacedDigit()
@@ -213,7 +216,8 @@ struct FolderTreeView: View {
     /// otherwise the difference between the two measurements.
     private func bytesToGo(_ node: FolderNode, pair: FolderPair) -> Int64? {
         if let ledger = currentLedger(pair) { return ledger.left(in: node.path).bytes }
-        guard let mac = includedBytes(node, pair: pair), let drive = sizes(node)?.driveBytes ?? (inventory?.refreshedAt != nil ? 0 : nil)
+        guard let mac = includedBytes(node, pair: pair),
+              let drive = sizes(node)?.driveBytes ?? (inventory?.driveMeasuredAt(for: pair.id) != nil ? 0 : nil)
         else { return nil }
         return max(0, mac - drive)
     }
@@ -271,7 +275,7 @@ struct FolderTreeView: View {
             return Status(text: "Backed up", symbol: "checkmark.circle.fill", tone: .drive, help: asOf)
         }
         // No compare recorded yet: compare the two measurements.
-        guard let mac = includedBytes(node, pair: pair), inventory?.refreshedAt != nil else { return nil }
+        guard let mac = includedBytes(node, pair: pair), inventory?.driveMeasuredAt(for: pair.id) != nil else { return nil }
         let sizes = sizes(node)
         let drive = sizes?.driveBytes ?? 0
         let macFiles = sizes?.localFiles ?? 0
@@ -293,7 +297,7 @@ struct FolderTreeView: View {
     /// The backup's own count of what is left, unless Google Drive was measured after it last changed.
     private func currentLedger(_ pair: FolderPair) -> PendingFolders? {
         guard let ledger = pending[pair.id] else { return nil }
-        if let refreshed = inventory?.refreshedAt, refreshed > ledger.updatedAt { return nil }
+        if let refreshed = inventory?.driveMeasuredAt(for: pair.id), refreshed > ledger.updatedAt { return nil }
         return ledger
     }
 
@@ -352,11 +356,13 @@ struct FolderTreeView: View {
     }
 
     private var footnote: some View {
-        HStack(spacing: 4) {
-            if let measured = inventory?.localMeasuredAt {
+        let localDate = inventory?.localMeasuredAt ?? inventory?.localMeasuredAtByPair.values.max()
+        let driveDate = inventory?.refreshedAt ?? inventory?.driveMeasuredAtByPair.values.max()
+        return HStack(spacing: 4) {
+            if let measured = localDate {
                 Text("Mac sizes \(measured.formatted(date: .abbreviated, time: .shortened))")
             }
-            if let refreshed = inventory?.refreshedAt {
+            if let refreshed = driveDate {
                 Text("· Drive sizes \(refreshed.formatted(date: .abbreviated, time: .shortened))")
             } else {
                 Text("· Choose Refresh Sizes to measure Google Drive")
@@ -415,7 +421,7 @@ struct FolderTreeView: View {
 
     private func canToggle(_ node: FolderNode, pair: FolderPair) -> Bool {
         guard !node.path.isEmpty, inventory?.rows[pair.id] != nil,
-              pair.includeSubfolders.isEmpty || (inventory?.localMeasuredAt != nil && inventory?.isRefreshing == false),
+              pair.includeSubfolders.isEmpty || (inventory?.localMeasuredAt(for: pair.id) != nil && inventory?.isRefreshing == false),
               !Self.hasEncodedName(node.path) else { return false }
         // A folder inside a left-out folder stays out; tick the parent instead.
         let excludes = draft[pair.id] ?? startingExcludes(pair)
@@ -469,7 +475,9 @@ struct FolderTreeView: View {
     // MARK: Building
 
     private var buildKey: BuildKey {
-        BuildKey(pairs: profile.pairs.map(\.id), measured: inventory?.localMeasuredAt, refreshed: inventory?.refreshedAt,
+        BuildKey(pairs: profile.pairs.map(\.id),
+                 localMeasured: inventory?.localMeasuredAtByPair ?? [:],
+                 driveMeasured: inventory?.driveMeasuredAtByPair ?? [:],
                  rowCount: inventory?.rows.values.reduce(0) { $0 + $1.count } ?? 0,
                  sort: sortOrder.map { "\($0.keyPath)\($0.order == .forward)" }.joined())
     }

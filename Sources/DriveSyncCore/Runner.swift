@@ -430,7 +430,9 @@ public enum RunStore {
     }
 
     /// Complete a read-only pass over the entire selection before any pair can write to Drive.
-    private static func compareSelectedFolders(in job: inout Job, deadline: Date?, sleep: SleepAssertion? = nil, control: @escaping () -> RunControl) throws {
+    /// Returns Update pairs that the dry-run already confirmed need no uploads or folder changes.
+    private static func compareSelectedFolders(in job: inout Job, deadline: Date?, sleep: SleepAssertion? = nil, control: @escaping () -> RunControl) throws -> Set<UUID> {
+        var upToDatePairs: Set<UUID> = []
         job.report.uploadComparisonComplete = false
         for index in job.report.pairs.indices {
             job.report.pairs[index].remainingBytes = 0
@@ -441,15 +443,15 @@ public enum RunStore {
         guard job.profile.pairs.map(\.id) == job.report.pairs.map(\.id) else {
             job.report.state = .failed
             job.report.message = "The backup's folders changed. Start a fresh backup."
-            return
+            return upToDatePairs
         }
         for (index, pair) in job.profile.pairs.enumerated() where job.report.pairs[index].state != .complete {
             do {
                 job.report.pairs[index].state = .running
                 var pending = PendingFolders(runID: job.report.id, pairID: pair.id)
-                let tally = try Engine.remaining(pair, profile: job.profile, mode: job.mode == .mirror ? .mirror : pair.mode,
-                                                 deadline: deadline, control: control,
-                                                 file: { pending.add($0, size: $1) }) { tally, observation in
+                let plan = try Engine.planRemaining(pair, profile: job.profile, mode: job.mode == .mirror ? .mirror : pair.mode,
+                                                    deadline: deadline, control: control,
+                                                    file: { pending.add($0, size: $1) }) { tally, observation in
                     job.report.pairs[index].remainingBytes = tally.bytes
                     job.report.pairs[index].remainingFiles = tally.files
                     sleep?.setPaused(observation.paused)
@@ -458,9 +460,10 @@ public enum RunStore {
                     recordGoogleLimit(observation.googleDriveLimit, in: &job.report)
                     try? JSON.write(job.report, to: activeURL)
                 }
-                job.report.pairs[index].remainingBytes = tally.bytes
-                job.report.pairs[index].remainingFiles = tally.files
+                job.report.pairs[index].remainingBytes = plan.tally.bytes
+                job.report.pairs[index].remainingFiles = plan.tally.files
                 job.report.pairs[index].state = .pending
+                if plan.confirmedUpToDate { upToDatePairs.insert(pair.id) }
                 pending.comparedAt = Date()
                 pending.updatedAt = pending.comparedAt
                 pending.save()
@@ -479,6 +482,7 @@ public enum RunStore {
         }
         job.report.uploadComparisonComplete = job.report.state == .running
         try JSON.write(job.report, to: activeURL)
+        return upToDatePairs
     }
 
     static func execute(_ input: Job, lock: FileLock) throws -> Bool {
@@ -536,7 +540,7 @@ public enum RunStore {
             }
         }
 
-        try compareSelectedFolders(in: &job, deadline: deadline, sleep: sleep, control: control)
+        let upToDatePairs = try compareSelectedFolders(in: &job, deadline: deadline, sleep: sleep, control: control)
         sleep.setPaused(false)
         var lastSave = Date.distantPast
         for (index, pair) in job.profile.pairs.enumerated() {
@@ -552,6 +556,23 @@ public enum RunStore {
                 job.report.state = .timeLimit
                 job.report.message = "The time limit was reached before every folder finished."
                 break
+            }
+            if upToDatePairs.contains(pair.id) {
+                let uploadedBeforeAttempt = job.report.pairs[index].beginTransferAttempt()
+                do {
+                    try SourceCheck.verify(pair)
+                    job.report.pairs[index].state = .complete
+                    job.report.pairs[index].message = nil
+                    job.report.pairs[index].remainingFiles = 0
+                    job.report.pairs[index].remainingBytes = 0
+                } catch {
+                    job.report.pairs[index].state = .failed
+                    job.report.pairs[index].message = error.localizedDescription
+                    job.report.pairs[index].recordTransferProgress(TransferProgress(), after: uploadedBeforeAttempt, planned: Tally())
+                }
+                job.report.state = .running
+                try? JSON.write(job.report, to: activeURL)
+                continue
             }
             let uploadedBeforeAttempt = job.report.pairs[index].beginTransferAttempt()
             job.report.pairs[index].state = .running

@@ -69,6 +69,55 @@ struct OperationsTests {
         }
     }
 
+    @Test func skipsRedundantUploadScanForUnchangedUpdatePairWhileStillCreatingEmptyFolders() throws {
+        try withFixture { fixture in
+            var profile = try fixture.profile()
+            // Sync the first pair once so it is already up to date.
+            try fixture.save(profile)
+            #expect(try fixture.command(["run", "--profile", profile.name]) == 0)
+
+            // Add a second pair with its own source directory and a new file to upload.
+            let secondSource = fixture.root.appendingPathComponent("SecondSource", isDirectory: true)
+            try FileManager.default.createDirectory(at: secondSource, withIntermediateDirectories: true)
+            try Data("more".utf8).write(to: secondSource.appendingPathComponent("second.txt"))
+            let second = FolderPair(source: secondSource.path, remote: "operationstest", destination: "Second",
+                                    sourceIdentity: try SourceCheck.identify(secondSource.path))
+            profile.pairs.append(second)
+            try fixture.save(profile)
+
+            let shim = try fixture.engine("""
+                dry=0
+                for arg in "$@"; do
+                  if [ "$arg" = "--dry-run" ]; then dry=1; fi
+                done
+                if [ "$dry" -eq 0 ]; then
+                  printf '%s\\n' "$3" >> "$DRIVESYNC_OPS_MARKER"
+                fi
+                exec "$DRIVESYNC_OPS_REAL_RCLONE" "$@"
+                """)
+            #expect(try fixture.command(["run", "--profile", profile.name], engine: shim) == 0)
+            let report = try fixture.report()
+            #expect(report.state == .complete)
+            #expect(report.uploadedBytes == 4)
+            let executedDestinations = try String(contentsOf: fixture.marker, encoding: .utf8)
+                .split(separator: "\n").map(String.init)
+            // Only the second pair needed an upload invocation; the unchanged first pair skipped rescanning.
+            #expect(executedDestinations == ["operationstest:Second"])
+
+            // Adding a new empty folder to the first pair must NOT skip its upload step (while the unchanged second pair is skipped).
+            try? FileManager.default.removeItem(at: fixture.marker)
+            let emptyFolder = fixture.source.appendingPathComponent("NewEmptyFolder", isDirectory: true)
+            try FileManager.default.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
+            #expect(try fixture.command(["run", "--profile", profile.name], engine: shim) == 0)
+            let executedForEmpty = try String(contentsOf: fixture.marker, encoding: .utf8)
+                .split(separator: "\n").map(String.init)
+            #expect(executedForEmpty == ["operationstest:Archive"])
+            let remoteEmpty = fixture.drive.appendingPathComponent("Archive/NewEmptyFolder")
+            var isDir: ObjCBool = false
+            #expect(FileManager.default.fileExists(atPath: remoteEmpty.path, isDirectory: &isDir) && isDir.boolValue)
+        }
+    }
+
     @Test func incompleteSecondComparisonLeavesBothDestinationsUntouched() throws {
         try withFixture { fixture in
             var profile = try fixture.profile()

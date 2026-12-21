@@ -476,19 +476,37 @@ public enum Engine {
         return outcome
     }
 
+    struct RemainingPlan {
+        var tally: Tally
+        /// True when a real dry-run walked an Update pair and confirmed zero files to upload
+        /// and zero directory actions, so the upload phase can skip a second full scan.
+        var confirmedUpToDate: Bool
+    }
+
     /// Stream the copy decisions without retaining a file list or repeating a partially counted pass.
     static func remaining(_ pair: FolderPair, profile: Profile, mode: SyncMode? = nil, deadline: Date? = nil,
                           control: @escaping () -> RunControl,
                           file: (String, Int64) -> Void = { _, _ in },
                           progress: (Tally, TransferProgress) -> Void = { _, _ in }) throws -> Tally {
+        try planRemaining(pair, profile: profile, mode: mode, deadline: deadline,
+                          control: control, file: file, progress: progress).tally
+    }
+
+    static func planRemaining(_ pair: FolderPair, profile: Profile, mode: SyncMode? = nil, deadline: Date? = nil,
+                              control: @escaping () -> RunControl,
+                              file: (String, Int64) -> Void = { _, _ in },
+                              progress: (Tally, TransferProgress) -> Void = { _, _ in }) throws -> RemainingPlan {
         try PairRules.validate(pair)
         try SourceCheck.verify(pair)
         let env = try environment(pair)
+        let effectiveMode = mode ?? pair.mode
         var tally = Tally()
         var log = LogReader()
         var unknownSize = false
+        var hasSkippedAction = false
+        var sawNothingToTransfer = false
         let args = ["copy", pair.source, target(pair), "--dry-run", "--retries", "1"] + commonArguments(profile)
-            + comparisonArguments(pair, mode: mode ?? pair.mode)
+            + comparisonArguments(pair, mode: effectiveMode)
             + filterRules(for: pair).flatMap { ["--filter", $0] }
         let result = try Rclone.stream(args, environment: env, control: control, onPauseChange: { reason in
             log.progress.paused = reason != nil
@@ -497,6 +515,8 @@ public enum Engine {
         }, onRecord: { record in
             let previous = log.progress.googleDriveLimit
             log.observe(record)
+            if record["skipped"] != nil { hasSkippedAction = true }
+            if record["msg"] as? String == "There was nothing to transfer" { sawNothingToTransfer = true }
             if record["skipped"] as? String == "copy" {
                 tally.files += 1
                 if let size = (record["size"] as? NSNumber)?.int64Value, size >= 0 {
@@ -512,7 +532,12 @@ public enum Engine {
         if result.timedOut { throw CompareInterruption.timeLimit(log.progress) }
         if result.status != 0, log.endedRateLimited { throw CompareInterruption.rateLimited(log.progress) }
         guard result.status == 0, !unknownSize else { throw fail(log.diagnostic ?? "Couldn't count the remaining files.") }
-        return tally
+        let confirmedUpToDate = effectiveMode == .update
+            && tally.files == 0
+            && !hasSkippedAction
+            && sawNothingToTransfer
+            && (log.progress.checks > 0 || log.progress.listed > 0)
+        return RemainingPlan(tally: tally, confirmedUpToDate: confirmedUpToDate)
     }
 }
 

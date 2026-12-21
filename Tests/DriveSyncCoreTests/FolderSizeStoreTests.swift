@@ -95,4 +95,125 @@ extension EngineTests {
         reopened.configure([], connections: [])
         #expect(reopened.inventories[profile.id] == nil)
     }
+
+    @MainActor
+    @Test func addingNewFolderPreservesExistingSizesAndMeasuresMissingDriveFolderAsZero() async throws {
+        var (profile, firstPair) = try makePair()
+        try write("photo", "2024/photo.dng", in: source)
+        try write("remote", "Archive/Photos/2024/photo.dng", in: drive)
+
+        let store = FolderSizeStore()
+        store.configure([profile], connections: [])
+        func waitForFinish() async throws {
+            let limit = ContinuousClock.now.advanced(by: .seconds(15))
+            while store.inventories[profile.id]?.isRefreshing == true, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(store.inventories[profile.id]?.isRefreshing == false)
+        }
+
+        store.refresh(profile)
+        try await waitForFinish()
+        let firstLocalDate = try #require(store.inventories[profile.id]?.localMeasuredAt(for: firstPair.id))
+        let firstDriveDate = try #require(store.inventories[profile.id]?.driveMeasuredAt(for: firstPair.id))
+        #expect(store.inventories[profile.id]?.rows[firstPair.id]?[""] == FolderSizes(localBytes: 5, driveBytes: 6, localFiles: 1, driveFiles: 1))
+
+        // Change files inside the first pair on disk: adding a second pair should NOT rescan the first pair.
+        try write("changed-after-cache", "2024/extra.dng", in: source)
+        try write("changed-remote-after-cache", "Archive/Photos/2024/extra.dng", in: drive)
+
+        let secondSource = root.appendingPathComponent("catalog", isDirectory: true)
+        try FileManager.default.createDirectory(at: secondSource, withIntermediateDirectories: true)
+        try write("catalog-data", "Library/main.lrcat", in: secondSource)
+        let secondPair = FolderPair(
+            source: secondSource.path,
+            remote: "testdrive",
+            destination: "Archive/BrandNewCatalog",
+            sourceIdentity: try SourceCheck.identify(secondSource.path)
+        )
+        profile.pairs.append(secondPair)
+
+        store.configure([profile], connections: [])
+        // First pair's cached Mac and Drive measurements survive intact.
+        #expect(store.inventories[profile.id]?.localMeasuredAt(for: firstPair.id) == firstLocalDate)
+        #expect(store.inventories[profile.id]?.driveMeasuredAt(for: firstPair.id) == firstDriveDate)
+        #expect(store.inventories[profile.id]?.localMeasuredAt(for: secondPair.id) == nil)
+        #expect(store.inventories[profile.id]?.driveMeasuredAt(for: secondPair.id) == nil)
+
+        store.measureIfNeeded(profile)
+        try await waitForFinish()
+        // First pair kept its cached local size (5, not 24); second pair was measured locally (12).
+        #expect(store.inventories[profile.id]?.rows[firstPair.id]?[""]?.localBytes == 5)
+        #expect(store.inventories[profile.id]?.rows[secondPair.id]?[""]?.localBytes == 12)
+        #expect(store.inventories[profile.id]?.selectedLocalBytes == 17)
+        #expect(store.inventories[profile.id]?.localMeasuredAt != nil)
+
+        store.measureDriveIfNeeded(profile, maxAge: 6 * 3600)
+        try await waitForFinish()
+        let final = try #require(store.inventories[profile.id])
+        #expect(final.error == nil)
+        #expect(final.refreshedAt != nil)
+        // First pair kept its cached Drive size (6, not 32); missing Drive folder for second pair reported 0 B.
+        #expect(final.rows[firstPair.id]?[""]?.driveBytes == 6)
+        #expect(final.rows[secondPair.id]?[""] == FolderSizes(localBytes: 12, driveBytes: 0, localFiles: 1, driveFiles: 0))
+
+        let reopened = FolderSizeStore()
+        reopened.configure([profile], connections: [])
+        #expect(reopened.inventories[profile.id] == final)
+    }
+
+    @MainActor
+    @Test func cancellingOrFailingAutoDriveMeasureDoesNotRestartInALoop() async throws {
+        var (profile, firstPair) = try makePair()
+        try write("one", "a.dng", in: source)
+        try write("one", "Archive/Photos/a.dng", in: drive)
+
+        let secondSource = root.appendingPathComponent("second", isDirectory: true)
+        try FileManager.default.createDirectory(at: secondSource, withIntermediateDirectories: true)
+        try write("two", "b.dng", in: secondSource)
+        let brokenPair = FolderPair(
+            source: secondSource.path,
+            remote: "disconnected",
+            destination: "Archive/Second",
+            sourceIdentity: try SourceCheck.identify(secondSource.path)
+        )
+        profile.pairs = [firstPair, brokenPair]
+
+        let store = FolderSizeStore()
+        store.configure([profile], connections: [])
+        func waitForFinish() async throws {
+            let limit = ContinuousClock.now.advanced(by: .seconds(15))
+            while store.inventories[profile.id]?.isRefreshing == true, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(store.inventories[profile.id]?.isRefreshing == false)
+        }
+
+        store.measureIfNeeded(profile)
+        try await waitForFinish()
+        #expect(store.inventories[profile.id]?.localMeasuredAt != nil)
+
+        // Start automatic Drive measurement and cancel it immediately.
+        store.measureDriveIfNeeded(profile, maxAge: 6 * 3600)
+        #expect(store.inventories[profile.id]?.isRefreshing == true)
+        store.cancel(profile.id)
+        #expect(store.inventories[profile.id]?.isRefreshing == false)
+
+        // Automatic calls after Cancel must stay stopped instead of looping.
+        store.measureDriveIfNeeded(profile, maxAge: 6 * 3600)
+        #expect(store.inventories[profile.id]?.isRefreshing == false)
+
+        // A manual Refresh Sizes clears the cancel guard and publishes healthy pairs even if another fails.
+        store.refresh(profile)
+        try await waitForFinish()
+        let afterError = try #require(store.inventories[profile.id])
+        #expect(afterError.error != nil)
+        #expect(afterError.rows[firstPair.id]?[""]?.driveBytes == 3)
+        #expect(afterError.driveMeasuredAt(for: firstPair.id) != nil)
+        #expect(afterError.driveMeasuredAt(for: brokenPair.id) == nil)
+
+        // Subsequent automatic Drive checks must not retry the failed pair in a tight loop.
+        store.measureDriveIfNeeded(profile, maxAge: 6 * 3600)
+        #expect(store.inventories[profile.id]?.isRefreshing == false)
+    }
 }

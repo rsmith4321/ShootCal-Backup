@@ -30,9 +30,9 @@ func folderAncestors(of path: String, includingSelf: Bool) -> [String] {
 /// Read-only, per-folder byte totals for the same scope used by a backup.
 public enum FolderInventory {
     private static let options = [
-        "--config", Rclone.emptyConfig, "--no-mimetype", "--no-modtime",
-        "--drive-skip-gdocs", "--drive-skip-shortcuts", "--contimeout", "20s", "--timeout", "30s",
-        "--retries", "1", "--low-level-retries", "1", "--checkers", "2",
+        "--config", Rclone.emptyConfig, "--use-json-log", "--no-mimetype", "--no-modtime",
+        "--drive-skip-gdocs", "--drive-skip-shortcuts", "--contimeout", "20s", "--timeout", "60s",
+        "--retries", "1", "--low-level-retries", "5", "--checkers", "8",
     ]
 
     /// List only immediate local folders without reading their contents: the ones in scope,
@@ -59,16 +59,21 @@ public enum FolderInventory {
     /// Totals for every folder in scope at every depth, keyed by path; "" is the whole pair.
     /// With `ignoringFolderSelection`, folders the person unticked are measured too (the
     /// backup's other filters still apply), so a selection change needs no new scan.
+    /// With `allowMissingDestination`, a Drive folder that does not exist yet (such as a new
+    /// backup folder before its first upload) reports zero bytes and zero files instead of failing.
     public static func tree(_ pair: FolderPair, onDrive: Bool, ignoringFolderSelection: Bool = false,
+                            allowMissingDestination: Bool = false,
                             cancelled: @escaping () -> Bool) throws -> [String: FolderTotals] {
         var tree = try listing(pair, onDrive: onDrive, tree: true,
                                rules: ignoringFolderSelection ? Engine.selectionFreeRules(for: pair) : nil,
+                               allowMissingDestination: allowMissingDestination,
                                cancelled: cancelled).tree
         if tree[""] == nil { tree[""] = FolderTotals() }
         return tree
     }
 
     private static func listing(_ pair: FolderPair, onDrive: Bool, tree: Bool, rules: [String]? = nil,
+                                allowMissingDestination: Bool = false,
                                 cancelled: @escaping () -> Bool) throws -> Inventory {
         try checkCancellation(cancelled)
         try PairRules.validate(pair)
@@ -80,16 +85,24 @@ public enum FolderInventory {
         // become a file is unavailable for a folder inventory.
         if onDrive {
             var root = Data()
-            try readListing(["lsjson", target, "--stat"] + options, environment: environment, cancelled: cancelled) {
+            let stat = try runListing(["lsjson", target, "--stat"] + options, environment: environment, cancelled: cancelled) {
                 guard root.count + $0.count <= 1_048_576 else { throw invalidListing() }
                 root.append($0)
+            }
+            if stat.status != 0 {
+                if allowMissingDestination, isMissingDestination(status: stat.status, stderr: stat.stderr) {
+                    return Inventory(buildsTree: tree)
+                }
+                if let limit = LogReader.googleLimitMessage(in: stat.stderr) { throw fail(limit) }
+                throw invalidListing()
             }
             guard let entry = try? JSONDecoder().decode(Entry.self, from: root), entry.isDir else {
                 throw fail("The Drive destination folder isn't available.")
             }
         }
 
-        let inventory = try list(pair, target: target, flags: ["--recursive"], environment: environment,
+        let flags = onDrive ? ["--recursive", "--fast-list"] : ["--recursive"]
+        let inventory = try list(pair, target: target, flags: flags, environment: environment,
                                  rules: rules, tree: tree, cancelled: cancelled)
         if !onDrive { try SourceCheck.verify(pair) }
         try checkCancellation(cancelled)
@@ -101,11 +114,30 @@ public enum FolderInventory {
         let args = ["lsjson", target] + flags + options
             + (rules ?? Engine.filterRules(for: pair)).flatMap { ["--filter", $0] }
         var inventory = Inventory(buildsTree: tree)
-        try readListing(args, environment: environment, cancelled: cancelled) { chunk in
+        let result = try runListing(args, environment: environment, cancelled: cancelled) { chunk in
             try inventory.consume(chunk)
+        }
+        guard result.status == 0 else {
+            if let limit = LogReader.googleLimitMessage(in: result.stderr) { throw fail(limit) }
+            throw invalidListing()
         }
         guard inventory.state == .finished, inventory.pending.isEmpty else { throw invalidListing() }
         return inventory
+    }
+
+    /// rclone exits with status 3 (directory not found) or 4 (object not found) when a
+    /// destination folder does not exist yet on an accessible remote.
+    static func isMissingDestination(status: Int32, stderr: Data) -> Bool {
+        guard status == 3 || status == 4, LogReader.googleLimitMessage(in: stderr) == nil else { return false }
+        for line in stderr.split(separator: 0x0A) {
+            guard let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let message = record["msg"] as? String else { continue }
+            let lower = message.lowercased()
+            if lower.contains("directory not found") || lower.contains("object not found") {
+                return true
+            }
+        }
+        return false
     }
 
     private struct Entry: Decodable {
@@ -196,53 +228,93 @@ public enum FolderInventory {
         fail("ShootCal Backup couldn't read a complete folder inventory.")
     }
 
-    private static func readListing(_ arguments: [String], environment: [String: String],
-                                    cancelled: () -> Bool, consume: (Data) throws -> Void) throws {
+    private static func runListing(_ arguments: [String], environment: [String: String],
+                                   cancelled: () -> Bool, consume: (Data) throws -> Void) throws -> (status: Int32, stderr: Data) {
         try checkCancellation(cancelled)
         let process = Process()
         process.executableURL = try Paths.rclone()
         process.arguments = arguments
         process.environment = Rclone.baseEnvironment(environment)
         process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let pipe = Pipe()
-        process.standardOutput = pipe
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
         do {
             try process.run()
         } catch {
-            try? pipe.fileHandleForReading.close()
-            try? pipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForWriting.close()
             throw error
         }
-        try? pipe.fileHandleForWriting.close()
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
         Spawn.endWithApp(process)
         defer {
-            try? pipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
         }
 
-        let fd = pipe.fileHandleForReading.fileDescriptor
-        var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let outFD = outPipe.fileHandleForReading.fileDescriptor
+        let errFD = errPipe.fileHandleForReading.fileDescriptor
+        var outOpen = true
+        var errOpen = true
+        var stderrData = Data()
+        let maxStderr = 65_536
         var buffer = [UInt8](repeating: 0, count: 16_384)
-        while true {
+        while outOpen || errOpen {
             try checkCancellation(cancelled)
-            let ready = poll(&event, 1, 100)
+            var events = [
+                pollfd(fd: outOpen ? outFD : -1, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: errOpen ? errFD : -1, events: Int16(POLLIN), revents: 0),
+            ]
+            let ready = poll(&events, 2, 100)
             if ready == 0 || (ready == -1 && errno == EINTR) { continue }
-            guard ready > 0, event.revents & Int16(POLLNVAL | POLLERR) == 0 else { throw invalidListing() }
-            let count = read(fd, &buffer, buffer.count)
-            if count == 0 { break }
-            if count == -1 && errno == EINTR { continue }
-            guard count > 0 else { throw invalidListing() }
-            try consume(Data(buffer.prefix(count)))
+            guard ready > 0 else { throw invalidListing() }
+
+            if outOpen, events[0].revents != 0 {
+                if events[0].revents & Int16(POLLNVAL | POLLERR) != 0 { throw invalidListing() }
+                if events[0].revents & Int16(POLLIN | POLLHUP) != 0 {
+                    let count = read(outFD, &buffer, buffer.count)
+                    if count == 0 {
+                        outOpen = false
+                    } else if count > 0 {
+                        try consume(Data(buffer.prefix(count)))
+                    } else if errno != EINTR {
+                        throw invalidListing()
+                    }
+                }
+            }
+
+            if errOpen, events[1].revents != 0 {
+                if events[1].revents & Int16(POLLNVAL | POLLERR) != 0 {
+                    errOpen = false
+                } else if events[1].revents & Int16(POLLIN | POLLHUP) != 0 {
+                    let count = read(errFD, &buffer, buffer.count)
+                    if count == 0 {
+                        errOpen = false
+                    } else if count > 0 {
+                        stderrData.append(buffer, count: count)
+                        if stderrData.count > maxStderr {
+                            stderrData = Data(stderrData.suffix(maxStderr))
+                        }
+                    } else if errno != EINTR {
+                        errOpen = false
+                    }
+                }
+            }
         }
 
-        // If the pipe closes before the process exits, keep honoring cancellation.
+        // If the pipes close before the process exits, keep honoring cancellation.
         while process.isRunning {
             try checkCancellation(cancelled)
             usleep(50_000)
         }
         try checkCancellation(cancelled)
-        guard process.terminationStatus == 0 else { throw invalidListing() }
+        return (process.terminationStatus, stderrData)
     }
 }

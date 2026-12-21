@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.13
+
+- Folder size measurements are now cached and published per folder pair, so adding, removing, or editing one folder keeps existing folders' Mac and Google Drive sizes instead of re-scanning the entire backup.
+- Google Drive size listings now use `--fast-list`, higher concurrency (`--checkers 8`), and transient low-level retries, cutting multi-hundred-thousand-file Drive scans from 12+ minutes down to a few minutes.
+- New backup folders whose destination folder does not exist on Google Drive yet now measure as 0 B on Drive instead of failing and discarding the rest of the backup's Drive sizes.
+- Clicking **Cancel Size Refresh** or hitting a Drive size error on an automatic refresh no longer restarts measurement in a loop.
+- Backups now skip re-running a second full `rclone copy` scan on unchanged Update folders that the preflight comparison already verified have no files to upload and no empty folders to create, so new folders begin uploading right after preflight finishes.
+
 ## 0.4.12
 
 - Background menu bar relaunches (`--background`) now also disable macOS window state restoration so a previously open main window never reappears behind the menu bar icon.
